@@ -9,6 +9,7 @@ the sensors.
 from __future__ import annotations
 
 from datetime import datetime
+from urllib.parse import quote
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.core import HomeAssistant, callback
@@ -40,6 +41,18 @@ def _photo(parcel: dict) -> str | None:
     """Return the delivery photo URL carried by a normalised parcel, if any."""
     account = (parcel.get("raw") or {}).get("account") or {}
     return account.get("image_url") or None
+
+
+def _fetchable(url: str | None) -> str | None:
+    """Percent-encode a photo URL the way a browser would send it.
+
+    Post's photo URLs contain raw ``|`` (``.../FMS|id|guid|PLC``). The server
+    resets the connection when it receives them unescaped, which is exactly what
+    Home Assistant's HTTP client sends, so the picture never loaded (seen
+    2026-12-11). ``%7C`` is answered with the JPEG. ``%`` stays safe so an
+    already-escaped URL is not escaped twice.
+    """
+    return quote(url, safe=":/?#&=%@+,;~") if url else None
 
 
 class OesterreichischePostDeliveryImage(
@@ -74,7 +87,7 @@ class OesterreichischePostDeliveryImage(
     def _update_from_coordinator(self) -> None:
         """Mirror the newest photo into the image entity's own attributes."""
         parcel = self._newest_photo_parcel()
-        url = _photo(parcel) if parcel else None
+        url = _fetchable(_photo(parcel)) if parcel else None
         if url != self._attr_image_url:
             self._attr_image_url = url
             # A new picture invalidates whatever the base class has cached.

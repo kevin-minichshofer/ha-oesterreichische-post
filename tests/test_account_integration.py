@@ -32,6 +32,7 @@ from custom_components.oesterreichische_post.coordinator import _MAX_CONCURRENT_
 from custom_components.oesterreichische_post.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.oesterreichische_post.image import _fetchable
 
 from .payloads import ACTIVE_CODE, DELIVERED_CODE, active_shipment, delivered_shipment
 
@@ -43,6 +44,8 @@ GET_PARCEL = (
     "OesterreichischePostApiClient.async_get_parcel"
 )
 PHOTO = "https://secure.post.at/storage/FMS|1|guid|PLC"
+# What Home Assistant is told to fetch: the server resets raw ``|``.
+PHOTO_FETCHED = "https://secure.post.at/storage/FMS%7C1%7Cguid%7CPLC"
 
 LISTING = [
     {"code": ACTIVE_CODE, "sender": "Shop GmbH", "receiver": "Max Muster"},
@@ -150,7 +153,7 @@ async def test_a_new_photo_replaces_the_picture(hass, freezer):
         "image", DOMAIN, f"{entry.entry_id}_delivery_photo"
     )
     entity = hass.data["entity_components"]["image"].get_entity(entity_id)
-    assert entity.image_url == PHOTO
+    assert entity.image_url == PHOTO_FETCHED
 
     replacement = "https://secure.post.at/storage/FMS|2|guid|PLC"
     coordinator._account_details[DELIVERED_CODE]["image_url"] = None
@@ -171,7 +174,7 @@ async def test_a_new_photo_replaces_the_picture(hass, freezer):
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
-    assert entity.image_url == replacement
+    assert entity.image_url == replacement.replace("|", "%7C")
 
 
 async def test_a_rejected_login_starts_reauth(hass):
@@ -496,3 +499,10 @@ async def test_requests_to_post_are_capped_not_fired_all_at_once(hass):
     assert _MAX_CONCURRENT_REQUESTS <= 5
     assert 1 < peak <= 5
     assert 1 < details_peak <= 5
+
+
+def test_photo_urls_are_escaped_once_and_only_when_needed():
+    assert _fetchable(None) is None
+    assert _fetchable("") is None
+    assert _fetchable(PHOTO) == PHOTO_FETCHED
+    assert _fetchable(PHOTO_FETCHED) == PHOTO_FETCHED  # never double-escaped

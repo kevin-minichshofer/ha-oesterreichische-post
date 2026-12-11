@@ -163,6 +163,12 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
   ~1.4/s were fine. A 429 waits 2 s, then 6 s (a `Retry-After`, capped at 15 s,
   wins) before it counts as a failure; a parcel that still fails is skipped until
   the next poll, never cached as empty.
+- **The photo URL is percent-encoded before Home Assistant fetches it**
+  (`image.py::_fetchable`). Post's URLs contain raw `|` (`.../FMS|id|guid|PLC`) and
+  `secure.post.at` resets the connection on those (httpx `ReadError`, curl exit
+  000), while `%7C` gets the JPEG. The first live run showed an entity whose state
+  was set but whose picture never loaded (HTTP 500 from `image_proxy`, empty error
+  in the log). `raw["account"]["image_url"]` keeps Post's own spelling.
 - **Reload ownership:** the entry has an update listener, and newer Home Assistant
   warns when a flow also schedules a reload ("has an update listener and should use
   it"). So `_update_and_abort` only uses `async_update_reload_and_abort` when the
