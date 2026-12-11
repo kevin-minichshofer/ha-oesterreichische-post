@@ -160,3 +160,67 @@ async def test_get_parcel_propagates_network_error():
     client = OesterreichischePostApiClient(session)
     with pytest.raises(aiohttp.ClientError):
         await client.async_get_parcel(ACTIVE_CODE)
+
+
+# -- HTTP 429 -----------------------------------------------------------------
+
+
+def _session_answering(*answers: tuple[int, object, dict | None]) -> MagicMock:
+    """A session whose successive POSTs return ``(status, body, headers)``."""
+    contexts = []
+    for status, body, headers in answers:
+        response = AsyncMock()
+        response.status = status
+        response.headers = headers or {}
+        response.json = AsyncMock(return_value=body)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=response)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        contexts.append(ctx)
+    session = MagicMock()
+    session.post = MagicMock(side_effect=contexts)
+    return session
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    """Record the pauses instead of really waiting."""
+    waited: list[float] = []
+
+    async def fake_sleep(seconds):
+        waited.append(seconds)
+
+    monkeypatch.setattr(
+        "custom_components.oesterreichische_post.api.asyncio.sleep", fake_sleep
+    )
+    return waited
+
+
+async def test_a_rate_limited_call_is_retried_and_succeeds(sleeps):
+    ok = graphql_response(active_shipment())
+    session = _session_answering((429, None, None), (429, None, None), (200, ok, None))
+    result = await OesterreichischePostApiClient(session, "en").async_get_parcel(
+        ACTIVE_CODE
+    )
+    assert result is not None
+    assert sleeps == [2.0, 6.0]
+    assert session.post.call_count == 3
+
+
+async def test_a_call_that_stays_rate_limited_fails_after_the_retries(sleeps):
+    session = _session_answering(*[(429, None, None)] * 3)
+    with pytest.raises(OesterreichischePostApiError, match="HTTP 429"):
+        await OesterreichischePostApiClient(session, "en").async_get_parcel(ACTIVE_CODE)
+    assert sleeps == [2.0, 6.0]
+    assert session.post.call_count == 3
+
+
+async def test_retry_after_wins_and_is_capped(sleeps):
+    ok = graphql_response(active_shipment())
+    session = _session_answering(
+        (429, None, {"Retry-After": "3"}),
+        (429, None, {"Retry-After": "600"}),
+        (200, ok, None),
+    )
+    await OesterreichischePostApiClient(session, "en").async_get_parcel(ACTIVE_CODE)
+    assert sleeps == [3.0, 15.0]

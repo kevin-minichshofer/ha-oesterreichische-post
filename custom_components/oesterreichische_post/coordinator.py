@@ -54,7 +54,7 @@ from .parcels import (
 # Post answers a burst of requests with HTTP 429, and an account import can
 # mean two dozen parcels on the first poll after a restart. Ask for a few at a
 # time instead of all at once.
-_MAX_CONCURRENT_REQUESTS = 4
+_MAX_CONCURRENT_REQUESTS = 3
 _PHOTO_RETRY_INTERVAL = timedelta(hours=3)
 _PHOTO_WATCH_PERIOD = timedelta(days=7)
 

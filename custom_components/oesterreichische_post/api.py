@@ -16,6 +16,7 @@ relies on:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -25,6 +26,12 @@ from .const import ERROR_INVALID_IDENTITY_CODE, TRACKING_API_URL, TRACKING_QUERY
 
 _LOGGER = logging.getLogger(__name__)
 
+# Post answers a burst of requests with HTTP 429 and no ``Retry-After``. A
+# rate-limited call is retried after these pauses (seconds) before it counts as
+# a failure; a ``Retry-After`` header, if one ever shows up, wins (capped).
+_RATE_LIMIT_RETRY_DELAYS = (2.0, 6.0)
+_MAX_RETRY_AFTER = 15.0
+
 
 class OesterreichischePostApiError(Exception):
     """Raised when an Österreichische Post API call returns an unexpected response."""
@@ -33,6 +40,15 @@ class OesterreichischePostApiError(Exception):
         """Store the status code that triggered the error."""
         super().__init__(f"Österreichische Post API request failed: {detail}")
         self.detail = detail
+
+
+class OesterreichischePostRateLimitedError(OesterreichischePostApiError):
+    """Raised on HTTP 429, carrying the server's ``Retry-After`` (seconds) if any."""
+
+    def __init__(self, retry_after: float | None = None) -> None:
+        """Remember how long the server asked us to wait, if it said."""
+        super().__init__("HTTP 429")
+        self.retry_after = retry_after
 
 
 class OesterreichischePostInvalidCodeError(OesterreichischePostApiError):
@@ -70,6 +86,25 @@ class OesterreichischePostApiClient:
         }
 
     async def async_get_parcel(self, tracking_code: str) -> dict[str, Any] | None:
+        """Fetch one parcel, retrying a few times when Post rate-limits us."""
+        for delay in _RATE_LIMIT_RETRY_DELAYS:
+            try:
+                return await self._async_get_parcel_once(tracking_code)
+            except OesterreichischePostRateLimitedError as err:
+                wait = (
+                    min(err.retry_after, _MAX_RETRY_AFTER)
+                    if err.retry_after is not None
+                    else delay
+                )
+                _LOGGER.debug(
+                    "Österreichische Post rate-limited %s; retrying in %.0fs",
+                    tracking_code,
+                    wait,
+                )
+                await asyncio.sleep(wait)
+        return await self._async_get_parcel_once(tracking_code)
+
+    async def _async_get_parcel_once(self, tracking_code: str) -> dict[str, Any] | None:
         """Fetch one parcel's tracking details.
 
         Returns the shipment dict for a known parcel, or ``None`` when Post
@@ -84,6 +119,11 @@ class OesterreichischePostApiClient:
             TRACKING_API_URL, json=request, headers=self._headers
         ) as response:
             status = response.status
+            if status == 429:
+                retry_after = response.headers.get("Retry-After", "")
+                raise OesterreichischePostRateLimitedError(
+                    float(retry_after) if retry_after.isdigit() else None
+                )
             try:
                 # content_type=None: the error responses in particular have been
                 # seen served as text/plain, which aiohttp would refuse to parse.
