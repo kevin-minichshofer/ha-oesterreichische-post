@@ -4,6 +4,7 @@ The account client itself is covered by ``test_account.py``; here its two calls
 are patched, and what matters is how the coordinator merges them.
 """
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -27,6 +28,7 @@ from custom_components.oesterreichische_post.const import (
     DOMAIN,
     MID_INTERVAL_MINUTES,
 )
+from custom_components.oesterreichische_post.coordinator import _MAX_CONCURRENT_REQUESTS
 from custom_components.oesterreichische_post.diagnostics import (
     async_get_config_entry_diagnostics,
 )
@@ -452,3 +454,45 @@ async def test_a_changed_login_reloads_but_changed_options_only_refresh(hass):
         await hass.async_block_till_done()
         schedule.assert_called_once_with(entry.entry_id)
         refresh.assert_awaited_once()  # no further refresh for the login change
+
+
+async def test_requests_to_post_are_capped_not_fired_all_at_once(hass):
+    """A big account import must not burst Post's API (it answers HTTP 429)."""
+    codes = [f"AT{i:03d}" for i in range(20)]
+    listing = [{"code": c, "sender": None, "receiver": None} for c in codes]
+    entry = _entry()
+    running = peak = 0
+
+    async def slow_public(*args):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        running -= 1
+        # "not scanned yet" keeps the test free of payload details
+
+    details_running = details_peak = 0
+
+    async def slow_details(*args):
+        nonlocal details_running, details_peak
+        details_running += 1
+        details_peak = max(details_peak, details_running)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        details_running -= 1
+        return {"alias": None, "sender": None, "image_url": None}
+
+    entry.add_to_hass(hass)
+    with (
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=listing)),
+        patch(f"{ACCOUNT}.async_get_details", new=slow_details),
+        patch(GET_PARCEL, new=slow_public),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # A literal on purpose: the point is "a handful", not "whatever the constant is".
+    assert _MAX_CONCURRENT_REQUESTS <= 5
+    assert 1 < peak <= 5
+    assert 1 < details_peak <= 5

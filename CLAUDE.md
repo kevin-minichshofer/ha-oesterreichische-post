@@ -154,6 +154,12 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
   fetches it itself). The parcel contract has no image key, so the URL lives in
   `raw["account"]["image_url"]`. Diagnostics redact `image_url`, `alias`,
   `password`, `email`.
+- **Requests are capped at 4 at a time** (`_MAX_CONCURRENT_REQUESTS`, a semaphore
+  around both the public per-parcel fetch and the account detail calls). Post
+  answers a burst with HTTP 429; the first poll after a restart fetches every
+  non-delivered parcel at once and, with an account, can be two dozen
+  (seen 2026-12-11 right after importing). A parcel that still fails is skipped
+  until the next poll, never cached as empty.
 - **Reload ownership:** the entry has an update listener, and newer Home Assistant
   warns when a flow also schedules a reload ("has an update listener and should use
   it"). So `_update_and_abort` only uses `async_update_reload_and_abort` when the

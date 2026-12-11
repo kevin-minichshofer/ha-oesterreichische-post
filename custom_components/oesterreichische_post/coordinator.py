@@ -51,6 +51,10 @@ from .parcels import (
 # parcel that has none is therefore asked about again, at most this often, for
 # this long after its delivery — then left alone (a hand-over with no photo
 # never gets one).
+# Post answers a burst of requests with HTTP 429, and an account import can
+# mean two dozen parcels on the first poll after a restart. Ask for a few at a
+# time instead of all at once.
+_MAX_CONCURRENT_REQUESTS = 4
 _PHOTO_RETRY_INTERVAL = timedelta(hours=3)
 _PHOTO_WATCH_PERIOD = timedelta(days=7)
 
@@ -289,8 +293,14 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
             elif detail is None and self._may_ask_again(code, now):
                 wanted.append(code)
 
+        limit = asyncio.Semaphore(_MAX_CONCURRENT_REQUESTS)
+
+        async def details(code: str) -> dict:
+            async with limit:
+                return await self._account.async_get_details(code)  # type: ignore[union-attr]
+
         results = await asyncio.gather(
-            *(self._account.async_get_details(code) for code in wanted),
+            *(details(code) for code in wanted),
             return_exceptions=True,
         )
         for code, result in zip(wanted, results, strict=True):
@@ -405,8 +415,14 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
         # stays untouched until the user removes it by hand.
         codes_to_fetch = [code for code in codes if code not in self._delivered_codes]
 
+        limit = asyncio.Semaphore(_MAX_CONCURRENT_REQUESTS)
+
+        async def fetch(code: str) -> dict | None:
+            async with limit:
+                return await self._client.async_get_parcel(code)
+
         results = await asyncio.gather(
-            *(self._client.async_get_parcel(code) for code in codes_to_fetch),
+            *(fetch(code) for code in codes_to_fetch),
             return_exceptions=True,
         )
 
