@@ -147,9 +147,16 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
   fetches it itself). The parcel contract has no image key, so the URL lives in
   `raw["account"]["image_url"]`. Diagnostics redact `image_url`, `alias`,
   `password`, `email`.
-- **Session hygiene:** the account client needs a private cookie jar (B2C ties
-  its CSRF token to a cookie), so `async_create_clientsession` is used and
-  released with `session.detach()` — never `close()`, which HA flags.
+- **Session hygiene:** B2C ties its CSRF token to cookies, and aiohttp's cookie jar
+  makes B2C answer `400 Bad Request` (found live 2026-12-11; curl on the same
+  request gets 200). So the account session is created with
+  `aiohttp.DummyCookieJar()` and the sign-in keeps its own cookie dict, sent
+  verbatim in a `Cookie` header (`_absorb_cookies`/`_cookie_header`). The `tx` value
+  (`StateProperties=<base64>`) goes into the URL unescaped, as the page does
+  (`yarl.URL(..., encoded=True)`). `SelfAsserted` can answer with several JSON
+  objects back to back (`{"status":"400"}{"status":"400","message":…}`), read with
+  `_json_objects`; the last one's `status` decides. The session is released with
+  `session.detach()` — never `close()`, which HA flags.
 
 ## Running tests
 

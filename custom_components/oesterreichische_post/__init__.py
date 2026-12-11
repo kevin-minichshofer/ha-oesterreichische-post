@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import (
@@ -46,7 +47,9 @@ async def async_setup_entry(
     # CSRF token to a cookie), hence a private session.
     account: OesterreichischePostAccountClient | None = None
     if entry.data.get(CONF_EMAIL) and entry.data.get(CONF_PASSWORD):
-        account_session = async_create_clientsession(hass)
+        account_session = async_create_clientsession(
+            hass, cookie_jar=aiohttp.DummyCookieJar()
+        )
         entry.async_on_unload(account_session.detach)
         account = OesterreichischePostAccountClient(
             account_session,

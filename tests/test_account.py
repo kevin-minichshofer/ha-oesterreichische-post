@@ -304,3 +304,85 @@ async def test_a_valid_token_is_reused(hass):
     with patch.object(client, "async_login", new=AsyncMock()) as login:
         assert await client._async_token() == "kept"
     login.assert_not_called()
+
+
+# -- B2C quirks seen against the live site ------------------------------------
+
+
+def test_json_objects_reads_back_to_back_answers():
+    body = '{"status":"400"}{"status":"400","message":"Wrong"}'
+    assert account_module._json_objects(body) == [
+        {"status": "400"},
+        {"status": "400", "message": "Wrong"},
+    ]
+    assert account_module._json_objects('  {"status":"200"} ') == [{"status": "200"}]
+    assert account_module._json_objects("[1]") == []  # not an object
+    with pytest.raises(ValueError):
+        account_module._json_objects("<html>")
+
+
+def test_cookie_header_joins_the_jar_verbatim():
+    assert account_module._cookie_header({}) == {}
+    # ``=``, ``/`` and ``|`` stay exactly as the server issued them.
+    jar = {"a|b": "x/y==", "c": "1"}
+    assert account_module._cookie_header(jar) == {"Cookie": "a|b=x/y==; c=1"}
+
+
+async def test_sign_in_sends_the_cookies_it_was_given_untouched(hass, aioclient_mock):
+    """aiohttp's own jar re-encodes values and B2C answers 400, so we send them raw."""
+    aioclient_mock.get(
+        B2C_AUTHORIZE_URL,
+        text=_login_page(),
+        headers={"Set-Cookie": "x-ms-cpim-csrf=abc/def==; Path=/; Secure; HttpOnly"},
+    )
+    aioclient_mock.post(
+        SELF_ASSERTED,
+        text='{"status":"200"}',
+        headers={"Set-Cookie": "x-ms-cpim-cache|1=ghi+jkl; Path=/; Secure"},
+    )
+    aioclient_mock.get(
+        CONFIRMED,
+        status=302,
+        headers={"Location": "https://www.post.at/v2/tnt?code=the-code"},
+    )
+    aioclient_mock.post(B2C_TOKEN_URL, json=_token())
+
+    await _client(hass).async_login()
+
+    calls = {str(c[1]).split("?")[0]: c for c in aioclient_mock.mock_calls}
+    assert calls[SELF_ASSERTED][3]["Cookie"] == "x-ms-cpim-csrf=abc/def=="
+    # The confirm step carries the cookies from both earlier answers.
+    assert calls[CONFIRMED][3]["Cookie"] == (
+        "x-ms-cpim-csrf=abc/def==; x-ms-cpim-cache|1=ghi+jkl"
+    )
+
+
+async def test_a_wrong_password_answer_made_of_two_objects_is_an_auth_error(
+    hass, aioclient_mock
+):
+    aioclient_mock.get(B2C_AUTHORIZE_URL, text=_login_page())
+    aioclient_mock.post(
+        SELF_ASSERTED,
+        text='{"status":"400"}{"status":"400","message":"Wrong password"}',
+    )
+    with pytest.raises(OesterreichischePostAuthError):
+        await _client(hass).async_login()
+
+
+def test_a_cookie_the_server_expires_is_dropped():
+    class Response:
+        def __init__(self, headers):
+            self.headers = type("H", (), {"getall": lambda _s, _k, _d=None: headers})()
+
+    jar = {"gone": "1", "kept": "2"}
+    account_module._absorb_cookies(
+        Response(["gone=; Max-Age=0; Path=/", "kept=3; Path=/", "empty="]), jar
+    )
+    assert jar == {"kept": "3"}
+
+
+async def test_an_empty_sign_in_answer_is_an_api_error(hass, aioclient_mock):
+    aioclient_mock.get(B2C_AUTHORIZE_URL, text=_login_page())
+    aioclient_mock.post(SELF_ASSERTED, text="   ")
+    with pytest.raises(OesterreichischePostApiError, match="unparseable"):
+        await _client(hass).async_login()

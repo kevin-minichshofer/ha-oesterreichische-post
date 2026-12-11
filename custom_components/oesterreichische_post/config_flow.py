@@ -98,7 +98,7 @@ async def async_validate_account(
     connector is Home Assistant's, so it must not be closed) — the running entry
     makes its own.
     """
-    session = async_create_clientsession(hass)
+    session = async_create_clientsession(hass, cookie_jar=aiohttp.DummyCookieJar())
     client = OesterreichischePostAccountClient(session, email, password)
     try:
         await client.async_login()

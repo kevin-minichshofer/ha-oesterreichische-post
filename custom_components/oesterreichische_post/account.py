@@ -31,6 +31,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import aiohttp
+from yarl import URL
 
 from .api import OesterreichischePostApiError
 from .const import (
@@ -59,6 +60,43 @@ class OesterreichischePostAuthError(OesterreichischePostApiError):
     """Raised when post.at rejects the account's credentials or token."""
 
 
+def _absorb_cookies(response: aiohttp.ClientResponse, jar: dict[str, str]) -> None:
+    """Fold a response's ``Set-Cookie`` headers into ``jar`` (name -> value)."""
+    for header in response.headers.getall("Set-Cookie", []):
+        pair, *attrs = (part.strip() for part in header.split(";"))
+        name, _, value = pair.partition("=")
+        expired = any(a.lower() == "max-age=0" for a in attrs)
+        if expired or not value:
+            jar.pop(name, None)
+        else:
+            jar[name] = value
+
+
+def _cookie_header(jar: dict[str, str]) -> dict[str, str]:
+    """Return the ``Cookie`` header for ``jar`` (empty when it holds nothing)."""
+    if not jar:
+        return {}
+    return {"Cookie": "; ".join(f"{name}={value}" for name, value in jar.items())}
+
+
+def _json_objects(body: str) -> list[dict[str, Any]]:
+    """Parse a body that holds one or more JSON objects back to back.
+
+    B2C's sign-in answer is e.g. ``{"status":"400"}{"status":"400","message":…}``.
+    """
+    decoder = json.JSONDecoder()
+    objects: list[dict[str, Any]] = []
+    index = 0
+    body = body.strip()
+    while index < len(body):
+        obj, index = decoder.raw_decode(body, index)
+        if isinstance(obj, dict):
+            objects.append(obj)
+        while index < len(body) and body[index].isspace():
+            index += 1
+    return objects
+
+
 def _pkce_pair() -> tuple[str, str]:
     """Return a PKCE ``(verifier, S256 challenge)`` pair."""
     verifier = secrets.token_urlsafe(64)
@@ -69,9 +107,11 @@ def _pkce_pair() -> tuple[str, str]:
 class OesterreichischePostAccountClient:
     """Logs in to post.at and reads the account's parcels.
 
-    ``session`` must own a **private cookie jar**: B2C ties the CSRF token to a
-    cookie, and sharing Home Assistant's session would mix it with every other
-    integration's cookies.
+    ``session`` must not carry cookies of its own (create it with
+    ``aiohttp.DummyCookieJar()``): B2C ties the CSRF token to cookies, and
+    aiohttp's jar re-encodes their values so B2C answers ``400 Bad Request``.
+    The sign-in therefore keeps its own cookie dict and sends it verbatim, the
+    way a browser does.
     """
 
     def __init__(
@@ -111,12 +151,14 @@ class OesterreichischePostAccountClient:
             "nonce": secrets.token_urlsafe(16),
             "response_mode": "query",
         }
+        cookies: dict[str, str] = {}
         async with self._session.get(B2C_AUTHORIZE_URL, params=params) as response:
             if response.status != 200:
                 raise OesterreichischePostApiError(
                     f"login page answered HTTP {response.status}"
                 )
             page = await response.text()
+            _absorb_cookies(response, cookies)
 
         settings = _parse_settings(page)
         tenant = settings["hosts"]["tenant"]
@@ -125,10 +167,18 @@ class OesterreichischePostAccountClient:
         csrf = settings["csrf"]
         trans_id = settings["transId"]
 
+        # The transaction id is ``StateProperties=<base64>``; the page puts it in
+        # the URL as it is, so it is not re-escaped here either (``encoded``).
         async with self._session.post(
-            f"{B2C_HOST}{tenant}/SelfAsserted",
-            params={"tx": trans_id, "p": policy},
-            headers={"X-CSRF-TOKEN": csrf, "X-Requested-With": "XMLHttpRequest"},
+            URL(
+                f"{B2C_HOST}{tenant}/SelfAsserted?tx={trans_id}&p={policy}",
+                encoded=True,
+            ),
+            headers={
+                "X-CSRF-TOKEN": csrf,
+                "X-Requested-With": "XMLHttpRequest",
+                **_cookie_header(cookies),
+            },
             data={
                 "request_type": "RESPONSE",
                 "signInName": self._email,
@@ -136,23 +186,25 @@ class OesterreichischePostAccountClient:
             },
         ) as response:
             body = await response.text()
+            _absorb_cookies(response, cookies)
         try:
-            verdict = json.loads(body)
+            verdicts = _json_objects(body)
         except ValueError as err:
             raise OesterreichischePostApiError("unparseable sign-in answer") from err
-        if str(verdict.get("status")) != "200":
+        if not verdicts:
+            raise OesterreichischePostApiError("unparseable sign-in answer")
+        if str(verdicts[-1].get("status")) != "200":
             # B2C answers a wrong password, an unknown user and a locked account
             # alike with 400 + a message; none of them is fixable by retrying.
             raise OesterreichischePostAuthError("credentials rejected")
 
         async with self._session.get(
-            f"{B2C_HOST}{tenant}/api/{api}/confirmed",
-            params={
-                "rememberMe": "false",
-                "csrf_token": csrf,
-                "tx": trans_id,
-                "p": policy,
-            },
+            URL(
+                f"{B2C_HOST}{tenant}/api/{api}/confirmed"
+                f"?rememberMe=false&csrf_token={csrf}&tx={trans_id}&p={policy}",
+                encoded=True,
+            ),
+            headers=_cookie_header(cookies),
             allow_redirects=False,
         ) as response:
             location = response.headers.get("Location", "")
