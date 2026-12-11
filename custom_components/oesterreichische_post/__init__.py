@@ -30,6 +30,9 @@ class OesterreichischePostData:
     client: OesterreichischePostApiClient
     coordinator: OesterreichischePostCoordinator
     account: OesterreichischePostAccountClient | None = None
+    # The login this entry was set up with, so the update listener can tell a
+    # changed account (reload) from changed options (refresh only).
+    credentials: tuple[str | None, str | None] = (None, None)
 
 
 type OesterreichischePostConfigEntry = ConfigEntry[OesterreichischePostData]
@@ -69,7 +72,10 @@ async def async_setup_entry(
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = OesterreichischePostData(
-        client=client, coordinator=coordinator, account=account
+        client=client,
+        coordinator=coordinator,
+        account=account,
+        credentials=(entry.data.get(CONF_EMAIL), entry.data.get(CONF_PASSWORD)),
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -77,7 +83,8 @@ async def async_setup_entry(
     # Apply option changes (added/removed parcels, history) live via a
     # coordinator refresh — no reload — so per-parcel sensors appear and
     # disappear immediately. The update listener does NOT reload, so it does
-    # not trip the config-entry-listener deprecation. This is also the resume
+    # not trip the config-entry-listener deprecation (only a changed post.at
+    # login schedules a reload, here, since the flows must not). This is also the resume
     # path after polling fully suspended: adding a parcel back triggers this
     # refresh, which recomputes the tier and re-arms scheduling.
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -90,8 +97,13 @@ async def async_setup_entry(
 async def _async_options_updated(
     hass: HomeAssistant, entry: OesterreichischePostConfigEntry
 ) -> None:
-    """Apply changed options by refreshing the coordinator."""
-    await entry.runtime_data.coordinator.async_request_refresh()
+    """Apply changed options by refreshing, or reload when the login changed."""
+    data = entry.runtime_data
+    if (entry.data.get(CONF_EMAIL), entry.data.get(CONF_PASSWORD)) != data.credentials:
+        # The account client is built at setup, so a new login needs a reload.
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return
+    await data.coordinator.async_request_refresh()
 
 
 async def async_unload_entry(

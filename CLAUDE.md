@@ -147,6 +147,12 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
   fetches it itself). The parcel contract has no image key, so the URL lives in
   `raw["account"]["image_url"]`. Diagnostics redact `image_url`, `alias`,
   `password`, `email`.
+- **Reload ownership:** the entry has an update listener, and newer Home Assistant
+  warns when a flow also schedules a reload ("has an update listener and should use
+  it"). So `_update_and_abort` only uses `async_update_reload_and_abort` when the
+  entry has no listener yet (a reauth after a failed setup); otherwise it just
+  updates the data and `_async_options_updated` reloads when the email/password
+  differ from `runtime_data.credentials`, and merely refreshes for option changes.
 - **Session hygiene:** B2C ties its CSRF token to cookies, and aiohttp's cookie jar
   makes B2C answer `400 Bad Request` (found live 2026-12-11; curl on the same
   request gets 200). So the account session is created with

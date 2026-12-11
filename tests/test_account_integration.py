@@ -428,3 +428,27 @@ async def test_a_number_post_knows_nothing_about_is_retried_not_cached(hass, fre
     await poll()
     assert details.await_count == 2
     assert coordinator.data[0]["sender"] == "Shop GmbH"
+
+
+async def test_a_changed_login_reloads_but_changed_options_only_refresh(hass):
+    entry = _entry()
+    await _setup(hass, entry)
+    coordinator = entry.runtime_data.coordinator
+
+    with (
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_schedule_reload"
+        ) as schedule,
+        patch.object(coordinator, "async_request_refresh", new=AsyncMock()) as refresh,
+    ):
+        hass.config_entries.async_update_entry(entry, options={"x": 1})
+        await hass.async_block_till_done()
+        schedule.assert_not_called()
+        refresh.assert_awaited_once()
+
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_PASSWORD: "changed"}
+        )
+        await hass.async_block_till_done()
+        schedule.assert_called_once_with(entry.entry_id)
+        refresh.assert_awaited_once()  # no further refresh for the login change

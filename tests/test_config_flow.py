@@ -329,3 +329,41 @@ async def test_options_parcel_list_rejects_a_code_post_reports_invalid(hass):
         )
     assert result["type"] == "form"
     assert result["errors"] == {"base": "invalid_tracking_code"}
+
+
+async def test_a_loaded_entry_leaves_the_reload_to_its_update_listener(hass):
+    """The listener already owns reloading; the flow must not schedule a second one."""
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    listener = AsyncMock()
+    entry.add_update_listener(listener)
+
+    result = await entry.start_reconfigure_flow(hass)
+    with (
+        patch(VALIDATE, new=AsyncMock(return_value=None)),
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_schedule_reload"
+        ) as schedule,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_EMAIL: "new@example.com", CONF_PASSWORD: "pw"}
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data == {CONF_EMAIL: "new@example.com", CONF_PASSWORD: "pw"}
+    listener.assert_awaited_once()
+    schedule.assert_not_called()
+
+
+async def test_a_loaded_entry_reauth_reports_reauth_successful(hass):
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    entry.add_update_listener(AsyncMock())
+
+    result = await entry.start_reauth_flow(hass)
+    with patch(VALIDATE, new=AsyncMock(return_value=None)):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new"}
+        )
+    assert result["reason"] == "reauth_successful"
+    assert entry.data == {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "new"}

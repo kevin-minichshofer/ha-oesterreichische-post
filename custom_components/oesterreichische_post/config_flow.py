@@ -203,6 +203,31 @@ class OesterreichischePostConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    def _update_and_abort(
+        self,
+        entry: ConfigEntry,
+        *,
+        data: Mapping[str, Any] | None = None,
+        data_updates: Mapping[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Save new entry data and finish, leaving the reload to whoever owns it.
+
+        A loaded entry has the update listener, which reloads when the login
+        changed; scheduling a second reload here makes Home Assistant warn. An
+        entry whose setup failed (the usual reauth case) has no listener yet,
+        so the helper's own reload is what brings it back.
+        """
+        new_data = (
+            dict(data) if data is not None else {**entry.data, **(data_updates or {})}
+        )
+        if not entry.update_listeners:
+            return self.async_update_reload_and_abort(entry, data=new_data)
+        self.hass.config_entries.async_update_entry(entry, data=new_data)
+        reason = (
+            "reauth_successful" if self.source == "reauth" else "reconfigure_successful"
+        )
+        return self.async_abort(reason=reason)
+
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -212,7 +237,7 @@ class OesterreichischePostConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             data, errors = await self._async_credentials(user_input)
             if not errors:
-                return self.async_update_reload_and_abort(entry, data=data)
+                return self._update_and_abort(entry, data=data)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(
@@ -241,7 +266,7 @@ class OesterreichischePostConfigFlow(ConfigFlow, domain=DOMAIN):
             if error:
                 errors["base"] = error
             else:
-                return self.async_update_reload_and_abort(
+                return self._update_and_abort(
                     entry, data_updates={CONF_PASSWORD: password}
                 )
         return self.async_show_form(
