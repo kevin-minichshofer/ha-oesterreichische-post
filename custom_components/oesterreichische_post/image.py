@@ -1,0 +1,94 @@
+"""Image platform: the delivery photo of the most recently delivered parcel.
+
+Only exists with a post.at account — the photo URL comes from the
+authenticated per-parcel detail call. One entity with a fixed unique id rather
+than one per parcel, so there is no per-parcel lifecycle to keep in step with
+the sensors.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from homeassistant.components.image import ImageEntity
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from . import OesterreichischePostConfigEntry
+from .coordinator import OesterreichischePostCoordinator
+from .device import ATTRIBUTION, build_device_info
+from .parcels import parse_iso
+
+PARALLEL_UPDATES = 0
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: OesterreichischePostConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the delivery-photo entity when an account is attached."""
+    coordinator = entry.runtime_data.coordinator
+    if coordinator.has_account:
+        async_add_entities(
+            [OesterreichischePostDeliveryImage(hass, coordinator, entry)]
+        )
+
+
+def _photo(parcel: dict) -> str | None:
+    """Return the delivery photo URL carried by a normalised parcel, if any."""
+    account = (parcel.get("raw") or {}).get("account") or {}
+    return account.get("image_url") or None
+
+
+class OesterreichischePostDeliveryImage(
+    CoordinatorEntity[OesterreichischePostCoordinator], ImageEntity
+):
+    """Photo of where the newest delivered parcel was left."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "delivery_photo"
+    _attr_attribution = ATTRIBUTION
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        coordinator: OesterreichischePostCoordinator,
+        entry: OesterreichischePostConfigEntry,
+    ) -> None:
+        """Initialise the entity."""
+        CoordinatorEntity.__init__(self, coordinator)
+        ImageEntity.__init__(self, hass)
+        self._attr_unique_id = f"{entry.entry_id}_delivery_photo"
+        self._attr_device_info = build_device_info(entry)
+        self._update_from_coordinator()
+
+    def _newest_photo_parcel(self) -> dict | None:
+        """The newest delivered parcel that has a photo (list is newest-first)."""
+        return next(
+            (p for p in self.coordinator.delivered if _photo(p)),
+            None,
+        )
+
+    def _update_from_coordinator(self) -> None:
+        """Mirror the newest photo into the image entity's own attributes."""
+        parcel = self._newest_photo_parcel()
+        url = _photo(parcel) if parcel else None
+        if url != self._attr_image_url:
+            self._attr_image_url = url
+            # A new picture invalidates whatever the base class has cached.
+            self._cached_image = None
+            moment: datetime | None = (
+                parse_iso(parcel.get("delivered_at")) if parcel else None
+            )
+            self._attr_image_last_updated = moment
+        self._attr_extra_state_attributes = (
+            {"barcode": parcel.get("barcode")} if parcel else {}
+        )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Refresh the picture when a poll brings a newer delivery."""
+        self._update_from_coordinator()
+        super()._handle_coordinator_update()

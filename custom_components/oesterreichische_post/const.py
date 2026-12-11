@@ -27,7 +27,7 @@ class ParcelStatus(StrEnum):
     UNKNOWN = "unknown"  # Raw status we have not mapped yet
 
 
-PLATFORMS = [Platform.BUTTON, Platform.CALENDAR, Platform.SENSOR]
+PLATFORMS = [Platform.BUTTON, Platform.CALENDAR, Platform.IMAGE, Platform.SENSOR]
 
 # Every optional key the parcel contract defines. CAPABILITIES below must be a
 # subset of this — it exists so a typo in CAPABILITIES fails a test instead of
@@ -159,3 +159,64 @@ DEFAULT_INCLUDE_HISTORY = False
 # Cap each parcel's history to the most recent N events so the attribute stays
 # well under HA's ~16 KB state-attribute limit.
 HISTORY_MAX_EVENTS = 20
+
+
+# ---------------------------------------------------------------------------
+# Optional post.at account (Azure AD B2C).
+#
+# The credentials live in ``entry.data``; an entry without them is the plain
+# keyless hub. Tokens are never persisted — a fresh login costs three requests
+# and the access token only lives an hour anyway.
+# ---------------------------------------------------------------------------
+CONF_EMAIL = "email"
+CONF_PASSWORD = "password"
+
+B2C_HOST = "https://login.post.at"
+B2C_TENANT = "f098c632-5a55-45ba-9bf4-c13870157cf1"
+B2C_POLICY = "b2c_1a_signup_signin"
+# The track-and-trace single-page app's public client (auth code + PKCE). Its
+# redirect URI is registered for the website, so the login is driven without
+# ever loading it: the ``code`` is read off the 302.
+B2C_CLIENT_ID = "6cb6c91b-bba8-4014-b183-cc7705c982ba"
+B2C_REDIRECT_URI = "https://www.post.at/v2/tnt"
+B2C_ORIGIN = "https://www.post.at"
+B2C_SCOPE = (
+    "openid offline_access https://login.post.at/sendungenapi-prod/Sendungen.All"
+)
+B2C_AUTHORIZE_URL = f"{B2C_HOST}/{B2C_TENANT}/{B2C_POLICY}/oauth2/v2.0/authorize"
+B2C_TOKEN_URL = f"{B2C_HOST}/{B2C_TENANT}/{B2C_POLICY}/oauth2/v2.0/token"
+
+# Two authenticated GraphQL endpoints serve the account: the list lives on the
+# older ``graphqlAuthenticated`` and the per-shipment detail on
+# ``graphql/authenticated``. Introspection is disabled on both, so the queries
+# below are the website's own, trimmed to the fields this integration uses.
+ACCOUNT_LIST_URL = "https://api.post.at/sendungen/sv/graphqlAuthenticated"
+ACCOUNT_DETAIL_URL = "https://api.post.at/sendungen/sv/graphql/authenticated"
+
+# One page of received parcels. The account also lists sent parcels
+# (``paging: SEND``); those are not imported — there are no outgoing sensors.
+ACCOUNT_LIST_QUERY = """
+query {
+  pagedSendungen: sendungen(postProcessingOptions: {
+    elementCount: 50 sortByDate: DESCENDING paging: RECEIVE
+  }) {
+    totalSendungen
+    sendungen {
+      sendungsnummer isRecipient sender
+      recipientAddress { consigneeName }
+    }
+  }
+}
+"""
+
+# ``shipmentImgUrl`` is the delivery photo (a public, unguessable URL);
+# ``shipmentAlias`` is the item description the sender gave. This call answers
+# for *any* number, not only the account's own, but then without the recipient
+# or a photo.
+ACCOUNT_DETAIL_QUERY = """
+query getShipment($shipmentNumber: String!) {
+  shipment(shipmentNumber: $shipmentNumber) {
+    shipmentNumber shipmentAlias sender shipmentImgUrl
+  }
+}
+"""

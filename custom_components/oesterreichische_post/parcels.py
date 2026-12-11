@@ -33,6 +33,7 @@ from .const import (
     TRACKING_URL,
     ParcelStatus,
 )
+from .contents import clean_contents
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -581,9 +582,11 @@ def normalize_parcel(raw: dict, *, include_history: bool = False) -> dict:
 
     * ``status`` comes from the newest event's ``trackingStateKey``; the
       shipment's own ``status`` is display text and becomes ``raw_status``.
-    * ``receiver`` is always ``None`` — the public surface has no recipient
-      name. ``deliveryAddressText`` is free text, not a name, and stays in
-      ``raw``.
+    * ``receiver`` is ``None`` on the public surface, which has no recipient
+      name (``deliveryAddressText`` is free text, not a name, and stays in
+      ``raw``). With a post.at account the coordinator adds an ``account``
+      block to ``raw`` and the name, the sender and the item description
+      (``contents``) come from it; the delivery photo stays in that block.
     * ``pickup`` is ``True`` once the parcel has reached a pickup point, and
       stays so after collection. ``pickup_point`` is Post's raw ``branchkey``
       while ``pickup`` is set. Resolving it to a branch name needs a second
@@ -621,13 +624,14 @@ def normalize_parcel(raw: dict, *, include_history: bool = False) -> dict:
 
     shipper = raw.get("shipper") or {}
     dimensions = raw.get("dimensions") or {}
+    account = raw.get("account") or {}
 
     return {
         "carrier": "Österreichische Post",
         "barcode": tracking_code,
-        "sender": shipper.get("name") or None,
-        "receiver": None,
-        "contents": None,
+        "sender": shipper.get("name") or account.get("sender") or None,
+        "receiver": account.get("receiver") or None,
+        "contents": clean_contents(account.get("alias")),
         "status": status,
         "raw_status": raw.get("status") or normalize_state_key(state_key),
         "delivered": delivered,

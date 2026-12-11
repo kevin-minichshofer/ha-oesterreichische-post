@@ -4,11 +4,45 @@
     "step": {
       "user": {
         "title": "Set up Österreichische Post",
-        "description": "Österreichische Post tracking needs no account or postal code — the hub is created right away. Add parcels afterwards via the integration options or the `oesterreichische_post.track_parcel` service."
+        "description": "Tracking by number needs no account, so you can leave both fields empty and add parcels later via the integration options or the `oesterreichische_post.track_parcel` service. Sign in with your post.at account to also import your own parcels and get recipient names, item descriptions and delivery photos.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        },
+        "data_description": {
+          "email": "Your post.at login.",
+          "password": "Stored in Home Assistant to sign in again when needed."
+        }
+      },
+      "reconfigure": {
+        "title": "post.at account",
+        "description": "Change the post.at login, or clear both fields to go back to tracking by number only.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        },
+        "data_description": {
+          "email": "Your post.at login.",
+          "password": "Stored in Home Assistant to sign in again when needed."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to post.at again",
+        "description": "post.at no longer accepts the saved password for {email}. Enter the current one.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "abort": {
-      "already_configured": "Österreichische Post is already set up."
+      "already_configured": "Österreichische Post is already set up.",
+      "reauth_successful": "Signed in again.",
+      "reconfigure_successful": "The post.at account was updated."
+    },
+    "error": {
+      "invalid_auth": "post.at rejected that email or password.",
+      "cannot_connect": "Could not reach post.at to sign in. Try again later.",
+      "credentials_incomplete": "Enter both email and password, or leave both empty."
     }
   },
   "options": {
@@ -164,6 +198,11 @@
       },
       "parcel": {
         "name": "Parcel {barcode}"
+      }
+    },
+    "image": {
+      "delivery_photo": {
+        "name": "Delivery photo"
       }
     }
   }

@@ -4,11 +4,45 @@
     "step": {
       "user": {
         "title": "Österreichische Post instellen",
-        "description": "Österreichische Post-tracking heeft geen account of postcode nodig — de hub wordt direct aangemaakt. Pakketten voeg je daarna toe via de integratie-opties of de service `oesterreichische_post.track_parcel`."
+        "description": "Tracken op nummer vereist geen account, dus je kunt beide velden leeg laten en later pakketten toevoegen via de integratie-opties of de service `oesterreichische_post.track_parcel`. Log in met je post.at-account om ook je eigen pakketten te importeren en ontvangersnamen, beschrijvingen en bezorgfoto's te krijgen.",
+        "data": {
+          "email": "E-mail",
+          "password": "Wachtwoord"
+        },
+        "data_description": {
+          "email": "Je post.at-login.",
+          "password": "Opgeslagen in Home Assistant om zo nodig opnieuw in te loggen."
+        }
+      },
+      "reconfigure": {
+        "title": "post.at-account",
+        "description": "Wijzig de post.at-login, of maak beide velden leeg om weer alleen op nummer te tracken.",
+        "data": {
+          "email": "E-mail",
+          "password": "Wachtwoord"
+        },
+        "data_description": {
+          "email": "Je post.at-login.",
+          "password": "Opgeslagen in Home Assistant om zo nodig opnieuw in te loggen."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Opnieuw inloggen bij post.at",
+        "description": "post.at accepteert het opgeslagen wachtwoord voor {email} niet meer. Voer het huidige in.",
+        "data": {
+          "password": "Wachtwoord"
+        }
       }
     },
     "abort": {
-      "already_configured": "Österreichische Post is al ingesteld."
+      "already_configured": "Österreichische Post is al ingesteld.",
+      "reauth_successful": "Opnieuw ingelogd.",
+      "reconfigure_successful": "Het post.at-account is bijgewerkt."
+    },
+    "error": {
+      "invalid_auth": "post.at heeft dit e-mailadres of wachtwoord geweigerd.",
+      "cannot_connect": "post.at was niet bereikbaar om in te loggen. Probeer het later opnieuw.",
+      "credentials_incomplete": "Vul e-mail en wachtwoord in, of laat beide leeg."
     }
   },
   "options": {
@@ -164,6 +198,11 @@
       },
       "parcel": {
         "name": "Pakket {barcode}"
+      }
+    },
+    "image": {
+      "delivery_photo": {
+        "name": "Bezorgfoto"
       }
     }
   }

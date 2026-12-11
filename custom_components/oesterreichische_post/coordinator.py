@@ -15,10 +15,12 @@ import logging
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .account import OesterreichischePostAccountClient, OesterreichischePostAuthError
 from .api import OesterreichischePostApiClient, OesterreichischePostApiError
 from .const import (
     CONF_INCLUDE_HISTORY,
@@ -35,7 +37,22 @@ from .const import (
     ParcelStatus,
 )
 from .contents import ContentsStore
-from .parcels import apply_delivered_filter, normalize_parcel, sort_parcels_by_ts
+from .parcels import (
+    apply_delivered_filter,
+    current_state_key,
+    delivered_timestamp,
+    map_event_status,
+    normalize_parcel,
+    parse_iso,
+    sort_parcels_by_ts,
+)
+
+# A delivery photo can be added well after the delivered scan. A delivered
+# parcel that has none is therefore asked about again, at most this often, for
+# this long after its delivery — then left alone (a hand-over with no photo
+# never gets one).
+_PHOTO_RETRY_INTERVAL = timedelta(hours=3)
+_PHOTO_WATCH_PERIOD = timedelta(days=7)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -130,6 +147,7 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
         hass: HomeAssistant,
         client: OesterreichischePostApiClient,
         entry: ConfigEntry,
+        account: OesterreichischePostAccountClient | None = None,
     ) -> None:
         """Initialise the coordinator."""
         super().__init__(
@@ -145,6 +163,18 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
             update_interval=timedelta(minutes=HOT_INTERVAL_MINUTES),
         )
         self._client = client
+        # Optional post.at account: supplies extra tracking codes and, per
+        # parcel, the recipient, item description and delivery photo.
+        self._account = account
+        # code -> {sender, receiver} from the last good account listing, so a
+        # failed listing keeps the account's parcels instead of dropping them.
+        self._account_items: dict[str, dict] = {}
+        # code -> {alias, sender, image_url} from the per-parcel detail call, and
+        # when a parcel was last asked about while that came back incomplete (a
+        # delivered account parcel with no photo yet, or a hand-tracked number
+        # Post had nothing to say about yet).
+        self._account_details: dict[str, dict] = {}
+        self._detail_checked_at: dict[str, datetime] = {}
         self.contents_store = ContentsStore(hass, entry.entry_id)
         self.delivered: list[dict] = []
         # id(parcel) -> the code the request was made with, so a contents
@@ -214,6 +244,111 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
         ]
 
     @property
+    def has_account(self) -> bool:
+        """Whether a post.at account is attached to this entry."""
+        return self._account is not None
+
+    async def _async_refresh_account(self) -> None:
+        """Re-read the account's parcel list; keep the last one if it fails."""
+        if self._account is None:
+            return
+        try:
+            items = await self._account.async_list_parcels()
+        except OesterreichischePostAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except (OesterreichischePostApiError, aiohttp.ClientError) as err:
+            _LOGGER.warning("Österreichische Post account listing failed: %s", err)
+            return
+        self._account_items = {item["code"]: item for item in items}
+
+    async def _async_attach_account(self, raws_by_code: dict[str, dict]) -> None:
+        """Put the account's extras on each parcel's raw payload as ``account``.
+
+        Account parcels get the listing's sender and recipient plus the detail
+        call's description and photo. A number tracked by hand gets the detail
+        call too — it works for any number — but that only yields the sender and
+        the description: Post leaves the recipient and the photo to parcels
+        matched to the account.
+        """
+        if self._account is None:
+            return
+        for stale in set(self._account_details) - set(raws_by_code):
+            self._account_details.pop(stale, None)
+            self._detail_checked_at.pop(stale, None)
+
+        now = datetime.now(UTC)
+        wanted: list[str] = []
+        for code, raw in raws_by_code.items():
+            detail = self._account_details.get(code)
+            if code in self._account_items:
+                if detail is None or (
+                    not detail.get("image_url")
+                    and self._photo_may_still_come(code, raw, now)
+                ):
+                    wanted.append(code)
+            elif detail is None and self._may_ask_again(code, now):
+                wanted.append(code)
+
+        results = await asyncio.gather(
+            *(self._account.async_get_details(code) for code in wanted),
+            return_exceptions=True,
+        )
+        for code, result in zip(wanted, results, strict=True):
+            if isinstance(result, OesterreichischePostAuthError):
+                raise ConfigEntryAuthFailed(str(result)) from result
+            if isinstance(result, (OesterreichischePostApiError, aiohttp.ClientError)):
+                _LOGGER.warning(
+                    "Österreichische Post account details failed for %s: %s",
+                    code,
+                    result,
+                )
+                continue
+            if isinstance(result, BaseException):
+                raise result
+            if code in self._account_items:
+                self._account_details[code] = result
+                if self._is_delivered(raws_by_code[code]):
+                    self._detail_checked_at[code] = now
+            else:
+                # A number Post knows nothing about yet answers with nothing;
+                # do not cache that, or the sender would never show up later.
+                self._detail_checked_at[code] = now
+                if result.get("alias") or result.get("sender"):
+                    self._account_details[code] = result
+
+        for code, raw in raws_by_code.items():
+            item = self._account_items.get(code)
+            detail = self._account_details.get(code)
+            if item is None and detail is None:
+                raw.pop("account", None)
+                continue
+            # The detail call only fills gaps; its empty answers must not wipe
+            # what the listing already gave.
+            known = {k: v for k, v in (detail or {}).items() if v is not None}
+            raw["account"] = {**(item or {}), **known}
+            raw["account"].pop("code", None)
+            raw["account"].setdefault("image_url", None)
+
+    def _may_ask_again(self, code: str, now: datetime) -> bool:
+        """Whether an incomplete answer for ``code`` is old enough to retry."""
+        checked = self._detail_checked_at.get(code)
+        return checked is None or now - checked >= _PHOTO_RETRY_INTERVAL
+
+    def _photo_may_still_come(self, code: str, raw: dict, now: datetime) -> bool:
+        """Whether a delivered parcel without a photo is worth asking about again."""
+        if not self._is_delivered(raw):
+            return False
+        if not self._may_ask_again(code, now):
+            return False
+        delivered_at = parse_iso(delivered_timestamp(raw.get("sendungsEvents")))
+        return delivered_at is None or now - delivered_at <= _PHOTO_WATCH_PERIOD
+
+    @staticmethod
+    def _is_delivered(raw: dict) -> bool:
+        """Whether a raw payload's newest state is a delivered one."""
+        return map_event_status(current_state_key(raw)) is ParcelStatus.DELIVERED
+
+    @property
     def _include_history(self) -> bool:
         """Whether the opt-in per-parcel history option is enabled."""
         return bool(
@@ -253,7 +388,9 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
 
     async def _async_poll(self) -> list[dict]:
         """Fetch every tracked parcel and split into active vs delivered."""
-        codes = self._tracked()
+        await self._async_refresh_account()
+        # The user's own list first, then whatever the account adds.
+        codes = list(dict.fromkeys([*self._tracked(), *self._account_items]))
 
         # Drop cache entries for parcels the user no longer follows, so the
         # cache stays bounded.
@@ -319,6 +456,8 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
                 "Österreichische Post unreachable for all tracked parcels"
             )
 
+        await self._async_attach_account(raws_by_code)
+
         include_history = self._include_history
         entries = [
             (
@@ -369,6 +508,10 @@ class OesterreichischePostCoordinator(DataUpdateCoordinator[list[dict]]):
 
         now = dt_util.now()
         self._current_tier_minutes = _hottest_tier_minutes(normalized_active, now)
+        if self._current_tier_minutes is None and self._account is not None:
+            # An account can hand us a new parcel at any time, so it never
+            # fully suspends polling the way a hand-entered list does.
+            self._current_tier_minutes = MID_INTERVAL_MINUTES
         self.update_interval = _next_update_interval(
             now, self._current_tier_minutes, self.config_entry.entry_id
         )

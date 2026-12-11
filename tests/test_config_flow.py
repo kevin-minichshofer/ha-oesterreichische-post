@@ -6,11 +6,15 @@ import aiohttp
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.oesterreichische_post.account import (
+    OesterreichischePostAuthError,
+)
 from custom_components.oesterreichische_post.api import (
     OesterreichischePostApiError,
     OesterreichischePostInvalidCodeError,
 )
 from custom_components.oesterreichische_post.config_flow import (
+    async_validate_account,
     async_verify_tracking_code,
     normalize_tracking_code,
     valid_tracking_code,
@@ -18,8 +22,10 @@ from custom_components.oesterreichische_post.config_flow import (
 from custom_components.oesterreichische_post.const import (
     CONF_DELIVERED_FILTER_AMOUNT,
     CONF_DELIVERED_FILTER_TYPE,
+    CONF_EMAIL,
     CONF_INCLUDE_HISTORY,
     CONF_PARCELS,
+    CONF_PASSWORD,
     CONF_TRACKING_CODE,
     DOMAIN,
 )
@@ -74,14 +80,158 @@ async def test_verify_is_undecided_when_post_is_unreachable(hass, caplog, error)
     assert "Could not verify" in caplog.text
 
 
-async def test_user_flow_creates_hub_without_input(hass):
-    """No account, no postcode — the entry is created straight away."""
+async def test_user_flow_creates_hub_without_an_account(hass):
+    """Both fields may stay empty — tracking by number needs no account."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "user"}
     )
+    assert result["type"] == "form"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] == "create_entry"
     assert result["title"] == "Österreichische Post"
+    assert result["data"] == {}
     assert result["options"][CONF_PARCELS] == []
+
+
+VALIDATE = "custom_components.oesterreichische_post.config_flow.async_validate_account"
+
+
+async def test_user_flow_signs_in_and_stores_the_login(hass):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}
+    )
+    with patch(VALIDATE, new=AsyncMock(return_value=None)) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_EMAIL: " me@example.com ", CONF_PASSWORD: "secret"},
+        )
+    validate.assert_awaited_once_with(hass, "me@example.com", "secret")
+    assert result["type"] == "create_entry"
+    assert result["data"] == {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "secret"}
+
+
+@pytest.mark.parametrize(
+    ("user_input", "validate_result", "error"),
+    [
+        ({CONF_EMAIL: "me@example.com"}, None, "credentials_incomplete"),
+        ({CONF_PASSWORD: "secret"}, None, "credentials_incomplete"),
+        (
+            {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "x"},
+            "invalid_auth",
+            "invalid_auth",
+        ),
+        (
+            {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "x"},
+            "cannot_connect",
+            "cannot_connect",
+        ),
+    ],
+)
+async def test_user_flow_reports_credential_problems(
+    hass, user_input, validate_result, error
+):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": "user"}
+    )
+    with patch(VALIDATE, new=AsyncMock(return_value=validate_result)):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input
+        )
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": error}
+
+
+def _account_entry() -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        data={CONF_EMAIL: "me@example.com", CONF_PASSWORD: "old"},
+        options={CONF_PARCELS: []},
+    )
+
+
+async def test_reauth_updates_the_password(hass):
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    assert result["step_id"] == "reauth_confirm"
+    assert result["description_placeholders"][CONF_EMAIL] == "me@example.com"
+
+    with (
+        patch(VALIDATE, new=AsyncMock(return_value=None)),
+        patch("homeassistant.config_entries.ConfigEntries.async_reload"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new"}
+        )
+    assert result["type"] == "abort"
+    assert result["reason"] == "reauth_successful"
+    assert entry.data == {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "new"}
+
+
+async def test_reauth_keeps_asking_while_the_password_is_wrong(hass):
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    with patch(VALIDATE, new=AsyncMock(return_value="invalid_auth")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "wrong"}
+        )
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert entry.data[CONF_PASSWORD] == "old"
+
+
+async def test_reconfigure_changes_the_login(hass):
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["step_id"] == "reconfigure"
+    with (
+        patch(VALIDATE, new=AsyncMock(return_value=None)),
+        patch("homeassistant.config_entries.ConfigEntries.async_reload"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_EMAIL: "new@example.com", CONF_PASSWORD: "pw"}
+        )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data == {CONF_EMAIL: "new@example.com", CONF_PASSWORD: "pw"}
+
+
+async def test_reconfigure_with_empty_fields_removes_the_account(hass):
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    with patch("homeassistant.config_entries.ConfigEntries.async_reload"):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data == {}
+
+
+async def test_reconfigure_shows_errors(hass):
+    entry = _account_entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    with patch(VALIDATE, new=AsyncMock(return_value="invalid_auth")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_EMAIL: "a@b.c", CONF_PASSWORD: "x"}
+        )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (OesterreichischePostAuthError("no"), "invalid_auth"),
+        (OesterreichischePostApiError("down"), "cannot_connect"),
+        (aiohttp.ClientError("boom"), "cannot_connect"),
+        (None, None),
+    ],
+)
+async def test_validate_account_maps_sign_in_outcomes(hass, error, expected):
+    login = "custom_components.oesterreichische_post.account.OesterreichischePostAccountClient.async_login"
+    with patch(login, new=AsyncMock(side_effect=error)):
+        assert await async_validate_account(hass, "me@example.com", "pw") == expected
 
 
 async def test_second_hub_rejected(hass):

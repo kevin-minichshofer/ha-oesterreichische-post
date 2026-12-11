@@ -4,11 +4,45 @@
     "step": {
       "user": {
         "title": "Österreichische Post einrichten",
-        "description": "Für das Tracking der Österreichischen Post brauchst du kein Konto und keine Postleitzahl — der Hub wird sofort angelegt. Pakete fügst du danach über die Integrationsoptionen oder den Dienst `oesterreichische_post.track_parcel` hinzu."
+        "description": "Für das Tracking per Nummer brauchst du kein Konto — lass beide Felder leer und füge Pakete später über die Integrationsoptionen oder den Dienst `oesterreichische_post.track_parcel` hinzu. Mit deinem post.at-Konto werden zusätzlich deine eigenen Pakete importiert und du erhältst Empfängernamen, Inhaltsbeschreibungen und Zustellfotos.",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort"
+        },
+        "data_description": {
+          "email": "Dein post.at-Login.",
+          "password": "Wird in Home Assistant gespeichert, um sich bei Bedarf neu anzumelden."
+        }
+      },
+      "reconfigure": {
+        "title": "post.at-Konto",
+        "description": "Ändere den post.at-Login oder leere beide Felder, um wieder nur per Nummer zu tracken.",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort"
+        },
+        "data_description": {
+          "email": "Dein post.at-Login.",
+          "password": "Wird in Home Assistant gespeichert, um sich bei Bedarf neu anzumelden."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Erneut bei post.at anmelden",
+        "description": "post.at akzeptiert das gespeicherte Passwort für {email} nicht mehr. Gib das aktuelle ein.",
+        "data": {
+          "password": "Passwort"
+        }
       }
     },
     "abort": {
-      "already_configured": "Österreichische Post ist bereits eingerichtet."
+      "already_configured": "Österreichische Post ist bereits eingerichtet.",
+      "reauth_successful": "Erneut angemeldet.",
+      "reconfigure_successful": "Das post.at-Konto wurde aktualisiert."
+    },
+    "error": {
+      "invalid_auth": "post.at hat diese E-Mail oder dieses Passwort abgelehnt.",
+      "cannot_connect": "post.at war für die Anmeldung nicht erreichbar. Versuche es später erneut.",
+      "credentials_incomplete": "Gib E-Mail und Passwort an oder lass beides leer."
     }
   },
   "options": {
@@ -164,6 +198,11 @@
       },
       "parcel": {
         "name": "Paket {barcode}"
+      }
+    },
+    "image": {
+      "delivery_photo": {
+        "name": "Zustellfoto"
       }
     }
   }

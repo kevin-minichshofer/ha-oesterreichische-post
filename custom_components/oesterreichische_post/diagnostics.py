@@ -38,7 +38,12 @@ TO_REDACT = {
     "city",
     "street",
     "email",
+    "password",
     "name",
+    # post.at account extras: the item description the sender typed and the
+    # delivery photo (a public URL anyone holding it can open).
+    "alias",
+    "image_url",
 }
 
 
@@ -49,6 +54,8 @@ async def async_get_config_entry_diagnostics(
     coordinator = entry.runtime_data.coordinator
 
     return {
+        "entry_data": async_redact_data(dict(entry.data), TO_REDACT),
+        "has_account": coordinator.has_account,
         "entry_options": async_redact_data(dict(entry.options), TO_REDACT),
         "polling": {
             "current_tier_minutes": coordinator.current_tier_minutes,
