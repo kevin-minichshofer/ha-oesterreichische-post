@@ -115,11 +115,11 @@ def test_map_parcel_status_unmapped_is_unknown():
     assert map_parcel_status("teleported") == ParcelStatus.UNKNOWN
 
 
-def test_carrier_unknown_state_is_not_mapped_silently(caplog):
-    """Post's own ``UNKNOWN`` means the vocabulary moved — say so."""
+def test_carrier_unknown_state_is_quiet_data(caplog):
+    """Post sends ``unknown`` for a stateless scan (e.g. a foreign hand-over)."""
     assert map_parcel_status("unknown") == ParcelStatus.UNKNOWN
-    assert "UNKNOWN" in caplog.text
-    assert "issues/new" in caplog.text
+    assert map_event_status("unknown") is None
+    assert "issues/new" not in caplog.text
 
 
 def test_map_event_status_missing_and_unmapped_are_none():
@@ -137,7 +137,13 @@ def test_unmapped_status_warns_only_once(caplog):
     assert "issues/new" in caplog.text
 
 
-@pytest.mark.parametrize("code", ["allesPost", "notified"])
+def test_notified_is_the_collection_notice_and_no_longer_self_reports(caplog):
+    """Seen live: "Pick-up code sent by email / SMS", right after readyForPickUp."""
+    assert map_parcel_status("notified") == ParcelStatus.AT_PICKUP_POINT
+    assert "issues/new" not in caplog.text
+
+
+@pytest.mark.parametrize("code", ["allesPost"])
 def test_uncertain_status_is_mapped_but_self_reports(caplog, code):
     """Pre-1.0: mapped from the vocabulary, never seen on a real parcel."""
     assert map_parcel_status(code) != ParcelStatus.UNKNOWN

@@ -96,17 +96,24 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
 - **Pickup points exist, so both pickup sensors exist.** `pickup` has no
   structured source yet (`deliveryType` is queried but its values are unseen):
   it is `True` once the current state or any event maps to `at_pickup_point`,
-  and stays `True` after collection. Until a real parcel shows a pickup route
-  or `NOTIFIED`, `en_route_to_pickup_point` and `awaiting_pickup` read 0;
-  `pickup_point`, `NOTIFIED` and the delivery window are all awaiting a real
-  parcel.
+  and stays `True` after collection. A live parcel (2026-12-11) showed
+  `readyForPickUp` then `notified` ("Pick-up code sent by email / SMS", two
+  minutes later) and a `branchkey`, which settles `NOTIFIED` as the collection
+  notice. Until a parcel is seen *en route* to a pickup point or still waiting,
+  `en_route_to_pickup_point` and `awaiting_pickup` stay unverified; the delivery
+  window is still awaiting a real parcel.
+- **`unknown` is a state key Post really sends, not a vocabulary change.** It
+  marks a scan with no state of its own, e.g. "item accepted by delivery person
+  abroad" on an international parcel (seen 2026-12-11). It maps to `unknown` for a
+  parcel and `None` for a history entry, silently (`_NO_STATE_KEY`); any *other*
+  unmapped key still warns once.
 - **`DELIVERY_PARKED` counts as delivered** and `DELIVERY_INTERUPTED` keeps
   Post's own typo — both come from the app's own logic, not from inference.
 - **Pre-1.0 self-reporting** (`check_shipment_shape` + `_UNCERTAIN_STATUSES`):
   real parcels have not yet settled the remaining vocabulary, so a populated
   shipment missing a mapped field (`status`/`estimatedDelivery`/
   `shipper`/`weight`/`dimensions`) and the first sighting of
-  `ALLES_POST` or `NOTIFIED` each log a one-shot WARNING with the issue link —
+  `ALLES_POST` each log a one-shot WARNING with the issue link —
   **keys only, no values** (`shipper` and the address fields are PII).
   Presence is by key, so a present-but-null field stays silent. The pending
   placeholder never warns. Remove all of it once a live parcel settles the

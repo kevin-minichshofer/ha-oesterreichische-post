@@ -63,10 +63,13 @@ _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 # canonical enum. Written in the carrier's own spelling — including
 # ``DELIVERY_INTERUPTED``, which is Post's own typo and must be kept verbatim.
 #
-# ``UNKNOWN`` is deliberately *absent*: it is the app's fallback for a key it
-# does not recognise, so seeing it on the wire means the vocabulary moved. It
-# lands on ``unknown`` plus the one-shot warning like any unmapped value, which
-# is exactly the signal we want.
+# ``UNKNOWN`` is deliberately *absent*, and handled by hand below: Post sends it
+# for a scan that has no state of its own, such as "item accepted by delivery
+# person abroad" on an international parcel (seen live, 2026-12-11). It is
+# ordinary data, not a sign that the vocabulary moved, so it lands on
+# ``unknown`` (a parcel) or ``None`` (a history entry) without the one-shot
+# warning that every *other* unmapped key gets.
+_NO_STATE_KEY = "UNKNOWN"
 _STATUS_MAP: dict[str, ParcelStatus] = {
     # Announced, label printed, or handed to Post but not yet in the network
     "PENDING_INFORMATION": ParcelStatus.REGISTERED,
@@ -98,13 +101,13 @@ _STATUS_MAP: dict[str, ParcelStatus] = {
     "NOT_REACHABLE": ParcelStatus.PROBLEM,
 }
 
-# Pre-1.0: two rows above are reasoned from the vocabulary rather than seen on a
-# real parcel. ``ALLES_POST`` is Post's own bundling product and ``NOTIFIED``
-# could equally mean "collection notice sent" (pickup) or "attempted delivery"
-# (problem). Both are mapped, and both self-report the first time a real parcel
-# hits them so the guess gets confirmed or corrected. Drop this set once a live
-# parcel has shown either.
-_UNCERTAIN_STATUSES = frozenset({"ALLES_POST", "NOTIFIED"})
+# Pre-1.0: ``ALLES_POST`` (Post's own bundling product) is reasoned from the
+# vocabulary rather than seen on a real parcel. It is mapped, and self-reports
+# the first time a real parcel hits it so the guess gets confirmed or corrected.
+# Drop this set once a live parcel has shown it. (``NOTIFIED`` was in here until
+# a live parcel showed it: "Pick-up code sent by email / SMS", two minutes after
+# ``readyForPickUp``, so it is the collection notice, i.e. ``at_pickup_point``.)
+_UNCERTAIN_STATUSES = frozenset({"ALLES_POST"})
 
 # Status codes we have already warned about, so each unmapped one is logged
 # only once per HA session instead of on every poll.
@@ -156,11 +159,11 @@ def normalize_state_key(key: str | None) -> str | None:
 def map_parcel_status(code: str | None) -> ParcelStatus:
     """Map a carrier status code to a canonical :class:`ParcelStatus`.
 
-    ``None`` (a not-yet-scanned parcel) reports ``unknown`` silently; an
-    unrecognised code reports ``unknown`` with a one-shot warning.
+    ``None`` (a not-yet-scanned parcel) and Post's own ``unknown`` key report
+    ``unknown`` silently; an unrecognised code reports ``unknown`` with a one-shot warning.
     """
     normalized = normalize_state_key(code)
-    if not normalized:
+    if not normalized or normalized == _NO_STATE_KEY:
         return ParcelStatus.UNKNOWN
     mapped = _STATUS_MAP.get(normalized)
     if mapped is not None:
@@ -181,7 +184,7 @@ def map_event_status(code: str | None) -> ParcelStatus | None:
     set.
     """
     normalized = normalize_state_key(code)
-    if not normalized:
+    if not normalized or normalized == _NO_STATE_KEY:
         return None
     mapped = _STATUS_MAP.get(normalized)
     if mapped is not None:
