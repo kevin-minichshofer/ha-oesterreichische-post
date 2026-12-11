@@ -201,8 +201,8 @@
       }
     },
     "image": {
-      "delivery_photo": {
-        "name": "Bezorgfoto"
+      "parcel_photo": {
+        "name": "Pakketfoto"
       }
     }
   }

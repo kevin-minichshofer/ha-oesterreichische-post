@@ -143,17 +143,36 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
   recipient and no photo — so those get `raw["account"]` with just those two (cached
   once; an answer with neither is not cached and re-asked at most every 3 h, since
   the parcel may simply not be scanned yet). The authenticated detail call
-  (`getShipment`: alias + `shipmentImgUrl`) is made once per parcel and, for a
-  delivered parcel still without a photo, again at most every 3 hours for 7 days
-  after delivery (`_PHOTO_RETRY_INTERVAL`, `_PHOTO_WATCH_PERIOD`) — the photo can be
-  added long after the delivered scan. An account **never suspends polling**
-  (a new parcel can arrive any time), unlike a hand-entered list.
-- **Delivery photo = one image entity**, `<entry>_delivery_photo`, only created
-  with an account: the newest delivered parcel's `shipmentImgUrl`
-  (`secure.post.at/storage/FMS|…|PLC`, a public unguessable JPEG; Home Assistant
-  fetches it itself). The parcel contract has no image key, so the URL lives in
-  `raw["account"]["image_url"]`. Diagnostics redact `image_url`, `alias`,
-  `password`, `email`.
+  (`getShipment`: alias + `shipmentImgUrl`) is made once per account parcel.
+  **The photo is taken at a distribution center, not on delivery** (the user's
+  statement, 2026-12-11), so it can exist while the parcel is still on its way. An
+  account parcel without one is asked about again hourly while active
+  (`_PHOTO_RETRY_INTERVAL`), once more on the poll that sees it delivered, and then
+  its detail is final (`_detail_settled`) and never asked for again — there is no
+  watch period after delivery. An account **never suspends polling** (a new parcel
+  can arrive any time), unlike a hand-entered list.
+- **Delivered parcels are persisted** (`delivered.py::DeliveredStore`, one file
+  `oesterreichische_post.delivered.<entry_id>`), so a restart no longer re-fetches
+  every one of them (up to 50 with an account — the burst behind the 429s). What is
+  stored: the public payload plus `raw["account"]`, and the account e-mail it was
+  gathered for. On load they go straight into `_raw_cache`/`_delivered_codes`
+  (and `_detail_settled`), so the first poll only asks about parcels that can still
+  change. Only parcels whose detail is final are written (with an account, once
+  `_detail_settled`); the file is rewritten only when the *set of codes* changes,
+  since a stored parcel can't. A parcel that leaves the account/list leaves the
+  file at the next poll. Extras written for a different e-mail are discarded on
+  load (payload kept, extras fetched again). The file is deleted in
+  `async_remove_entry`. The "N newest" delivered filter still only trims what is
+  *shown*; everything delivered stays stored while it is tracked.
+- **Parcel photo = one image entity**, unique id `<entry>_delivery_photo` (kept so
+  existing dashboards/registry entries survive; the entity is named
+  "Parcel photo" via translation key `parcel_photo`), only created with an
+  account. It shows the photo of the parcel that **moved most recently** among the
+  active *and* the delivered parcels (`image.py::_photo_moment`: newest event or
+  delivery stamp). `shipmentImgUrl` is `secure.post.at/storage/FMS|…|PLC`, a public
+  unguessable JPEG that Home Assistant fetches itself. The parcel contract has no
+  image key, so the URL lives in `raw["account"]["image_url"]`. Diagnostics redact
+  `image_url`, `alias`, `password`, `email`.
 - **Requests are capped at 3 at a time and a 429 is retried**
   (`_MAX_CONCURRENT_REQUESTS`, a semaphore around the public per-parcel fetch and
   the account detail calls; `_RATE_LIMIT_RETRY_DELAYS` in `api.py`). Post answers

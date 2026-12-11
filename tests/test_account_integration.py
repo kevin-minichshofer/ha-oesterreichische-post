@@ -143,38 +143,69 @@ async def test_no_photo_entity_without_an_account(hass):
     assert entry.runtime_data.account is None
 
 
-async def test_a_new_photo_replaces_the_picture(hass, freezer):
-    freezer.move_to("2026-04-29T15:00:00+00:00")
-    entry = _entry()
-    await _setup(hass, entry)
-    coordinator = entry.runtime_data.coordinator
-    registry = er.async_get(hass)
-    entity_id = registry.async_get_entity_id(
+def _photo_entity(hass, entry):
+    entity_id = er.async_get(hass).async_get_entity_id(
         "image", DOMAIN, f"{entry.entry_id}_delivery_photo"
     )
-    entity = hass.data["entity_components"]["image"].get_entity(entity_id)
-    assert entity.image_url == PHOTO_FETCHED
+    return hass.data["entity_components"]["image"].get_entity(entity_id)
 
-    replacement = "https://secure.post.at/storage/FMS|2|guid|PLC"
-    coordinator._account_details[DELIVERED_CODE]["image_url"] = None
-    coordinator._detail_checked_at.clear()  # let the retry interval elapse
+
+async def _poll(coordinator, *, details, listing=LISTING, public=_public):
     with (
-        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=LISTING)),
-        patch(
-            f"{ACCOUNT}.async_get_details",
-            new=_details(
-                {
-                    ACTIVE_CODE: {"alias": None, "image_url": None},
-                    DELIVERED_CODE: {"alias": None, "image_url": replacement},
-                }
-            ),
-        ),
-        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=listing)),
+        patch(f"{ACCOUNT}.async_get_details", new=details),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=public)),
     ):
         await coordinator.async_refresh()
-        await hass.async_block_till_done()
 
-    assert entity.image_url == replacement.replace("|", "%7C")
+
+def _calls(details, code):
+    return [c for c in details.await_args_list if c.args[0] == code]
+
+
+NO_PHOTOS = {
+    ACTIVE_CODE: {"alias": None, "image_url": None},
+    DELIVERED_CODE: {"alias": None, "image_url": None},
+}
+
+
+async def test_the_photo_entity_shows_a_photo_taken_while_in_transit(hass, freezer):
+    """Post photographs at a distribution center: no need to wait for delivery."""
+    freezer.move_to("2026-04-29T15:00:00+00:00")
+    entry = _entry()
+    details = _details(NO_PHOTOS)
+    await _setup(hass, entry, details=details)
+    entity = _photo_entity(hass, entry)
+    assert entity.image_url is None
+
+    details.side_effect = lambda code: {
+        "alias": None,
+        "image_url": PHOTO if code == ACTIVE_CODE else None,
+    }
+    freezer.tick(timedelta(hours=2))
+    await _poll(entry.runtime_data.coordinator, details=details)
+    await hass.async_block_till_done()
+
+    assert entity.image_url == PHOTO_FETCHED
+    assert entity.extra_state_attributes["barcode"] == ACTIVE_CODE
+
+
+async def test_the_newest_photo_wins_between_active_and_delivered(hass):
+    entry = _entry()
+    await _setup(
+        hass,
+        entry,
+        details=_details(
+            {
+                ACTIVE_CODE: {"alias": None, "image_url": PHOTO},
+                DELIVERED_CODE: {"alias": None, "image_url": PHOTO + "2"},
+            }
+        ),
+    )
+    # The delivered scan (13:12) is later than the active parcel's last event
+    # (08:46), so its photo is the newer one.
+    entity = _photo_entity(hass, entry)
+    assert entity.extra_state_attributes["barcode"] == DELIVERED_CODE
 
 
 async def test_a_rejected_login_starts_reauth(hass):
@@ -244,73 +275,73 @@ async def test_unexpected_detail_errors_propagate(hass):
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
-async def test_a_late_delivery_photo_is_picked_up(hass, freezer):
-    """The photo can be added long after the delivered scan: keep asking, slowly."""
-    freezer.move_to("2026-04-29T15:00:00+00:00")  # shortly after delivery
-    entry = _entry()
-    no_photo = {
-        ACTIVE_CODE: {"alias": None, "image_url": None},
-        DELIVERED_CODE: {"alias": None, "image_url": None},
-    }
-    details = _details(no_photo)
-    await _setup(hass, entry, details=details)
-    coordinator = entry.runtime_data.coordinator
-    assert coordinator.delivered[0]["raw"]["account"]["image_url"] is None
-
-    def delivered_calls():
-        return [c for c in details.await_args_list if c.args[0] == DELIVERED_CODE]
-
-    async def poll(**kwargs):
-        with (
-            patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=LISTING)),
-            patch(f"{ACCOUNT}.async_get_details", new=details),
-            patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
-        ):
-            await coordinator.async_refresh()
-
-    # Polls inside the retry interval do not ask again.
-    freezer.tick(timedelta(minutes=45))
-    await poll()
-    assert len(delivered_calls()) == 1
-
-    # Hours later it asks again — and a photo that has appeared is taken.
-    details.side_effect = lambda code: {
-        "alias": None,
-        "image_url": PHOTO if code == DELIVERED_CODE else None,
-    }
-    freezer.tick(timedelta(hours=4))
-    await poll()
-    assert len(delivered_calls()) == 2
-    assert coordinator.delivered[0]["raw"]["account"]["image_url"] == PHOTO
-
-    # Once it has one it is never asked about again.
-    freezer.tick(timedelta(hours=4))
-    await poll()
-    assert len(delivered_calls()) == 2
-    # The parcel that is still on its way was fetched once and cached.
-    assert len([c for c in details.await_args_list if c.args[0] == ACTIVE_CODE]) == 1
-
-
-async def test_a_photoless_delivery_is_given_up_on_after_a_week(hass, freezer):
+async def test_a_photoless_parcel_in_transit_is_asked_again_hourly(hass, freezer):
     freezer.move_to("2026-04-29T15:00:00+00:00")
     entry = _entry()
-    no_photo = {
-        ACTIVE_CODE: {"alias": None, "image_url": None},
-        DELIVERED_CODE: {"alias": None, "image_url": None},
-    }
-    details = _details(no_photo)
+    details = _details(NO_PHOTOS)
     await _setup(hass, entry, details=details)
     coordinator = entry.runtime_data.coordinator
-    before = len(details.await_args_list)
+    assert len(_calls(details, ACTIVE_CODE)) == 1
 
-    freezer.move_to("2026-05-09T15:00:00+00:00")  # ten days after delivery
-    with (
-        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=LISTING)),
-        patch(f"{ACCOUNT}.async_get_details", new=details),
-        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
-    ):
-        await coordinator.async_refresh()
-    assert len(details.await_args_list) == before
+    freezer.tick(timedelta(minutes=30))
+    await _poll(coordinator, details=details)
+    assert len(_calls(details, ACTIVE_CODE)) == 1  # too soon
+
+    freezer.tick(timedelta(minutes=40))
+    await _poll(coordinator, details=details)
+    assert len(_calls(details, ACTIVE_CODE)) == 2
+
+    # Once the photo is there it is never asked about again while in transit.
+    details.side_effect = lambda code: {"alias": None, "image_url": PHOTO}
+    freezer.tick(timedelta(hours=2))
+    await _poll(coordinator, details=details)
+    assert coordinator.data[0]["raw"]["account"]["image_url"] == PHOTO
+    asked = len(_calls(details, ACTIVE_CODE))
+    freezer.tick(timedelta(hours=5))
+    await _poll(coordinator, details=details)
+    assert len(_calls(details, ACTIVE_CODE)) == asked
+
+
+async def test_a_delivered_parcel_is_asked_about_once_and_never_again(hass, freezer):
+    """The photo is not taken on delivery, so waiting for it afterwards is pointless."""
+    freezer.move_to("2026-04-29T15:00:00+00:00")
+    entry = _entry()
+    details = _details(NO_PHOTOS)
+    await _setup(hass, entry, details=details)
+    coordinator = entry.runtime_data.coordinator
+    assert len(_calls(details, DELIVERED_CODE)) == 1
+
+    for days in (1, 3, 10):
+        freezer.tick(timedelta(days=days))
+        await _poll(coordinator, details=details)
+    assert len(_calls(details, DELIVERED_CODE)) == 1
+    assert DELIVERED_CODE in coordinator._detail_settled
+
+
+async def test_a_parcel_delivered_while_watched_gets_one_final_check(hass, freezer):
+    freezer.move_to("2026-04-29T09:00:00+00:00")
+    entry = _entry()
+    details = _details(NO_PHOTOS)
+    await _setup(hass, entry, details=details, listing=LISTING[:1])
+    coordinator = entry.runtime_data.coordinator
+    assert len(_calls(details, ACTIVE_CODE)) == 1
+
+    async def now_delivered(code):
+        shipment = delivered_shipment(code)
+        shipment["shipper"] = None
+        return shipment
+
+    # It is delivered 5 minutes later — well inside the hourly interval — and a
+    # photo has shown up in the meantime.
+    details.side_effect = lambda code: {"alias": None, "image_url": PHOTO}
+    freezer.tick(timedelta(minutes=5))
+    await _poll(coordinator, details=details, listing=LISTING[:1], public=now_delivered)
+    assert len(_calls(details, ACTIVE_CODE)) == 2
+    assert coordinator.delivered[0]["raw"]["account"]["image_url"] == PHOTO
+
+    freezer.tick(timedelta(days=2))
+    await _poll(coordinator, details=details, listing=LISTING[:1], public=now_delivered)
+    assert len(_calls(details, ACTIVE_CODE)) == 2
 
 
 async def test_parcels_that_leave_the_account_drop_their_cached_details(hass):

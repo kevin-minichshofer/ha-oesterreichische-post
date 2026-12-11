@@ -201,8 +201,8 @@
       }
     },
     "image": {
-      "delivery_photo": {
-        "name": "Delivery photo"
+      "parcel_photo": {
+        "name": "Parcel photo"
       }
     }
   }

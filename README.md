@@ -37,7 +37,7 @@ A custom Home Assistant integration that tracks your [Österreichische Post](htt
 ## Features
 
 - Track any number of Österreichische Post parcels by tracking number — no account needed
-- Optional post.at login: your received parcels are imported automatically, and each gets the recipient name, the item description and, once delivered, the delivery photo
+- Optional post.at login: your received parcels are imported automatically, and each gets the recipient name, the item description and, when Post has taken one, the parcel photo
 - Per-parcel sensor with the canonical status (`registered` / `in_transit` / `out_for_delivery` / `delivered` / …), the carrier's own status text, the expected delivery window and a tracking deep-link
 - Summary sensors: incoming parcels, next delivery, recently delivered parcels
 - Read-only **Deliveries** calendar with the expected delivery windows
@@ -78,7 +78,7 @@ Or set it up by hand: add the integration via **Settings → Devices & Services 
 
 ### Optional: sign in with your post.at account
 
-Enter the e-mail and password you use on post.at to import the parcels of your account instead of typing the numbers in. Received parcels are added automatically (and keep updating as new ones arrive), and every parcel gains the **recipient name** (`receiver`), the **item description** the sender gave (`contents`, unless you set your own) and, once delivered, the **delivery photo** (the *Delivery photo* image entity shows the newest one). Parcels you track by number keep working next to them, and when you are signed in they also get the sender and item description (Post's public tracking does not provide a sender); the recipient name and delivery photo are only available for parcels that belong to your account.
+Enter the e-mail and password you use on post.at to import the parcels of your account instead of typing the numbers in. Received parcels are added automatically (and keep updating as new ones arrive), and every parcel gains the **recipient name** (`receiver`), the **item description** the sender gave (`contents`, unless you set your own) and the **parcel photo** Post takes at its distribution center (so it can appear while the parcel is still on its way; the *Parcel photo* image entity shows the one of the parcel that moved most recently). Parcels you track by number keep working next to them, and when you are signed in they also get the sender and item description (Post's public tracking does not provide a sender); the recipient name and parcel photo are only available for parcels that belong to your account.
 
 The password is stored in Home Assistant so it can sign in again when needed. If post.at stops accepting it, Home Assistant asks you to sign in again (**reauthentication**). To add, change or remove the login later, use **Reconfigure** on the integration entry. Only *received* parcels are imported; sent parcels are not.
 
@@ -134,7 +134,7 @@ Standard HA removal applies: **Settings → Devices & Services → Österreichis
 | `sensor.osterreichische_post_awaiting_pickup` | Incoming parcels that are ready to collect at a pickup point |
 | `sensor.osterreichische_post_delivered_parcels` | Recently delivered parcels (see the retention option) |
 | `calendar.osterreichische_post_deliveries` | Read-only calendar of expected deliveries, no extra API calls |
-| `image.osterreichische_post_delivery_photo` | With a post.at account: the delivery photo of the newest delivered parcel that has one |
+| `image.osterreichische_post_parcel_photo` | With a post.at account: the photo of the most recently moved parcel that has one, in transit or delivered |
 | `sensor.osterreichische_post_last_successful_update` | Diagnostic: when Österreichische Post was last polled successfully |
 
 A delivered parcel moves from its per-parcel sensor to the delivered sensor automatically.

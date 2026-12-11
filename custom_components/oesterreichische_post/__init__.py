@@ -18,6 +18,7 @@ from .api import OesterreichischePostApiClient
 from .const import CONF_EMAIL, CONF_PASSWORD, PLATFORMS
 from .contents import ContentsStore
 from .coordinator import OesterreichischePostCoordinator
+from .delivered import DeliveredStore
 from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,6 +64,9 @@ async def async_setup_entry(
     coordinator = OesterreichischePostCoordinator(hass, client, entry, account)
 
     await coordinator.contents_store.async_load()
+    # Delivered parcels never change, so the ones saved by an earlier run are
+    # not fetched again.
+    await coordinator.async_load_delivered()
 
     # Fetch initial data here, before forwarding to platforms. Raising
     # ConfigEntryNotReady from a forwarded platform is too late for HA to catch
@@ -121,5 +125,6 @@ async def async_unload_entry(
 async def async_remove_entry(
     hass: HomeAssistant, entry: OesterreichischePostConfigEntry
 ) -> None:
-    """Delete the contents the user set for the removed entry."""
+    """Delete what was stored for the removed entry."""
     await ContentsStore(hass, entry.entry_id).async_remove()
+    await DeliveredStore(hass, entry.entry_id).async_remove()
