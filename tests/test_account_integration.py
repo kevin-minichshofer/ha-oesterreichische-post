@@ -1,0 +1,430 @@
+"""Tests for the optional post.at account inside the integration.
+
+The account client itself is covered by ``test_account.py``; here its two calls
+are patched, and what matters is how the coordinator merges them.
+"""
+
+from datetime import timedelta
+from unittest.mock import AsyncMock, patch
+
+import aiohttp
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.helpers import entity_registry as er
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.oesterreichische_post.account import (
+    OesterreichischePostAuthError,
+)
+from custom_components.oesterreichische_post.api import OesterreichischePostApiError
+from custom_components.oesterreichische_post.const import (
+    CONF_DELIVERED_FILTER_AMOUNT,
+    CONF_DELIVERED_FILTER_TYPE,
+    CONF_EMAIL,
+    CONF_PARCELS,
+    CONF_PASSWORD,
+    CONF_TRACKING_CODE,
+    DOMAIN,
+    MID_INTERVAL_MINUTES,
+)
+from custom_components.oesterreichische_post.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+
+from .payloads import ACTIVE_CODE, DELIVERED_CODE, active_shipment, delivered_shipment
+
+ACCOUNT = (
+    "custom_components.oesterreichische_post.account.OesterreichischePostAccountClient"
+)
+GET_PARCEL = (
+    "custom_components.oesterreichische_post.api."
+    "OesterreichischePostApiClient.async_get_parcel"
+)
+PHOTO = "https://secure.post.at/storage/FMS|1|guid|PLC"
+
+LISTING = [
+    {"code": ACTIVE_CODE, "sender": "Shop GmbH", "receiver": "Max Muster"},
+    {"code": DELIVERED_CODE, "sender": "Other AG", "receiver": "Max Muster"},
+]
+
+
+def _entry(parcels=None) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        data={CONF_EMAIL: "me@example.com", CONF_PASSWORD: "secret"},
+        options={
+            CONF_PARCELS: parcels or [],
+            CONF_DELIVERED_FILTER_TYPE: "parcels",
+            CONF_DELIVERED_FILTER_AMOUNT: 100,
+        },
+    )
+
+
+async def _public(code):
+    shipment = {
+        ACTIVE_CODE: active_shipment,
+        DELIVERED_CODE: delivered_shipment,
+    }[code]()
+    # The live public endpoint has no shipper (``null``) — the sender can only
+    # come from the account.
+    shipment["shipper"] = None
+    return shipment
+
+
+def _details(by_code=None):
+    by_code = by_code or {
+        ACTIVE_CODE: {"alias": "  Sneakers\nsize 42 ", "image_url": None},
+        DELIVERED_CODE: {"alias": None, "image_url": PHOTO},
+    }
+    return AsyncMock(side_effect=lambda code: dict(by_code[code]))
+
+
+async def _setup(hass, entry, *, listing=LISTING, details=None):
+    entry.add_to_hass(hass)
+    with (
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=listing)),
+        patch(f"{ACCOUNT}.async_get_details", new=details or _details()),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_account_parcels_are_imported_with_the_extras(hass):
+    entry = _entry()
+    await _setup(hass, entry)
+    assert entry.state is ConfigEntryState.LOADED
+
+    coordinator = entry.runtime_data.coordinator
+    active = coordinator.data[0]
+    assert active["barcode"] == ACTIVE_CODE
+    assert active["receiver"] == "Max Muster"
+    assert active["contents"] == "Sneakers size 42"
+    assert active["raw"]["account"]["sender"] == "Shop GmbH"
+    assert "code" not in active["raw"]["account"]
+    assert coordinator.delivered[0]["raw"]["account"]["image_url"] == PHOTO
+
+
+async def test_manual_and_account_codes_are_merged_without_duplicates(hass):
+    entry = _entry([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    await _setup(hass, entry)
+    fetched = entry.runtime_data.coordinator.data
+    assert [p["barcode"] for p in fetched].count(ACTIVE_CODE) == 1
+
+
+async def test_the_delivery_photo_entity_shows_the_newest_photo(hass):
+    entry = _entry()
+    await _setup(hass, entry)
+
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        "image", DOMAIN, f"{entry.entry_id}_delivery_photo"
+    )
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes["barcode"] == DELIVERED_CODE
+
+
+async def test_no_photo_entity_without_an_account(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, options={})
+    entry.add_to_hass(hass)
+    with patch(GET_PARCEL, new=AsyncMock(return_value=None)):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    assert not [e for e in registry.entities.values() if e.domain == "image"]
+    assert entry.runtime_data.account is None
+
+
+async def test_a_new_photo_replaces_the_picture(hass, freezer):
+    freezer.move_to("2026-04-29T15:00:00+00:00")
+    entry = _entry()
+    await _setup(hass, entry)
+    coordinator = entry.runtime_data.coordinator
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        "image", DOMAIN, f"{entry.entry_id}_delivery_photo"
+    )
+    entity = hass.data["entity_components"]["image"].get_entity(entity_id)
+    assert entity.image_url == PHOTO
+
+    replacement = "https://secure.post.at/storage/FMS|2|guid|PLC"
+    coordinator._account_details[DELIVERED_CODE]["image_url"] = None
+    coordinator._detail_checked_at.clear()  # let the retry interval elapse
+    with (
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=LISTING)),
+        patch(
+            f"{ACCOUNT}.async_get_details",
+            new=_details(
+                {
+                    ACTIVE_CODE: {"alias": None, "image_url": None},
+                    DELIVERED_CODE: {"alias": None, "image_url": replacement},
+                }
+            ),
+        ),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert entity.image_url == replacement
+
+
+async def test_a_rejected_login_starts_reauth(hass):
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with (
+        patch(
+            f"{ACCOUNT}.async_list_parcels",
+            new=AsyncMock(side_effect=OesterreichischePostAuthError("nope")),
+        ),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == [SOURCE_REAUTH]
+
+
+async def test_a_rejected_detail_call_starts_reauth_too(hass):
+    entry = _entry()
+    await _setup(
+        hass,
+        entry,
+        details=AsyncMock(side_effect=OesterreichischePostAuthError("nope")),
+    )
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+
+
+@pytest.mark.parametrize(
+    "error", [OesterreichischePostApiError("HTTP 500"), aiohttp.ClientError("boom")]
+)
+async def test_a_failing_listing_keeps_the_last_known_parcels(hass, caplog, error):
+    entry = _entry()
+    await _setup(hass, entry)
+    coordinator = entry.runtime_data.coordinator
+
+    with (
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(side_effect=error)),
+        patch(f"{ACCOUNT}.async_get_details", new=_details()),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await coordinator.async_refresh()
+
+    assert [p["barcode"] for p in coordinator.data] == [ACTIVE_CODE]
+    assert "account listing failed" in caplog.text
+
+
+async def test_failing_details_do_not_fail_the_poll(hass, caplog):
+    entry = _entry()
+    await _setup(
+        hass,
+        entry,
+        details=AsyncMock(side_effect=OesterreichischePostApiError("HTTP 500")),
+    )
+    assert entry.state is ConfigEntryState.LOADED
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.data[0]["receiver"] == "Max Muster"
+    assert coordinator.data[0]["contents"] is None
+    assert "account details failed" in caplog.text
+
+
+async def test_unexpected_detail_errors_propagate(hass):
+    entry = _entry()
+    await _setup(hass, entry, details=AsyncMock(side_effect=RuntimeError("bug")))
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_a_late_delivery_photo_is_picked_up(hass, freezer):
+    """The photo can be added long after the delivered scan: keep asking, slowly."""
+    freezer.move_to("2026-04-29T15:00:00+00:00")  # shortly after delivery
+    entry = _entry()
+    no_photo = {
+        ACTIVE_CODE: {"alias": None, "image_url": None},
+        DELIVERED_CODE: {"alias": None, "image_url": None},
+    }
+    details = _details(no_photo)
+    await _setup(hass, entry, details=details)
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.delivered[0]["raw"]["account"]["image_url"] is None
+
+    def delivered_calls():
+        return [c for c in details.await_args_list if c.args[0] == DELIVERED_CODE]
+
+    async def poll(**kwargs):
+        with (
+            patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=LISTING)),
+            patch(f"{ACCOUNT}.async_get_details", new=details),
+            patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+        ):
+            await coordinator.async_refresh()
+
+    # Polls inside the retry interval do not ask again.
+    freezer.tick(timedelta(minutes=45))
+    await poll()
+    assert len(delivered_calls()) == 1
+
+    # Hours later it asks again — and a photo that has appeared is taken.
+    details.side_effect = lambda code: {
+        "alias": None,
+        "image_url": PHOTO if code == DELIVERED_CODE else None,
+    }
+    freezer.tick(timedelta(hours=4))
+    await poll()
+    assert len(delivered_calls()) == 2
+    assert coordinator.delivered[0]["raw"]["account"]["image_url"] == PHOTO
+
+    # Once it has one it is never asked about again.
+    freezer.tick(timedelta(hours=4))
+    await poll()
+    assert len(delivered_calls()) == 2
+    # The parcel that is still on its way was fetched once and cached.
+    assert len([c for c in details.await_args_list if c.args[0] == ACTIVE_CODE]) == 1
+
+
+async def test_a_photoless_delivery_is_given_up_on_after_a_week(hass, freezer):
+    freezer.move_to("2026-04-29T15:00:00+00:00")
+    entry = _entry()
+    no_photo = {
+        ACTIVE_CODE: {"alias": None, "image_url": None},
+        DELIVERED_CODE: {"alias": None, "image_url": None},
+    }
+    details = _details(no_photo)
+    await _setup(hass, entry, details=details)
+    coordinator = entry.runtime_data.coordinator
+    before = len(details.await_args_list)
+
+    freezer.move_to("2026-05-09T15:00:00+00:00")  # ten days after delivery
+    with (
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=LISTING)),
+        patch(f"{ACCOUNT}.async_get_details", new=details),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await coordinator.async_refresh()
+    assert len(details.await_args_list) == before
+
+
+async def test_parcels_that_leave_the_account_drop_their_cached_details(hass):
+    entry = _entry()
+    await _setup(hass, entry)
+    coordinator = entry.runtime_data.coordinator
+    assert set(coordinator._account_details) == {ACTIVE_CODE, DELIVERED_CODE}
+
+    with (
+        patch(
+            f"{ACCOUNT}.async_list_parcels",
+            new=AsyncMock(return_value=LISTING[:1]),
+        ),
+        patch(f"{ACCOUNT}.async_get_details", new=_details()),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await coordinator.async_refresh()
+
+    assert set(coordinator._account_details) == {ACTIVE_CODE}
+    assert [p["barcode"] for p in coordinator.data] == [ACTIVE_CODE]
+
+
+async def test_an_account_never_suspends_polling(hass):
+    """A hand-entered list stops when everything is delivered; an account cannot."""
+    entry = _entry()
+    await _setup(hass, entry, listing=LISTING[1:])
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.data == []
+    assert coordinator.current_tier_minutes == MID_INTERVAL_MINUTES
+    assert coordinator.update_interval is not None
+
+
+async def test_diagnostics_redact_the_login(hass):
+    entry = _entry()
+    await _setup(hass, entry)
+    result = await async_get_config_entry_diagnostics(hass, entry)
+    assert result["has_account"] is True
+    assert result["entry_data"][CONF_PASSWORD] == "**REDACTED**"
+    assert result["entry_data"][CONF_EMAIL] == "**REDACTED**"
+    dump = str(result)
+    assert PHOTO not in dump
+    assert "Sneakers" not in dump
+    assert "Max Muster" not in dump
+
+
+async def test_a_hand_tracked_number_outside_the_account_gets_sender_and_description(
+    hass,
+):
+    """The detail call answers for any number — minus recipient and photo."""
+    entry = _entry([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    details = _details(
+        {ACTIVE_CODE: {"alias": "Sneakers", "sender": "Shop GmbH", "image_url": None}}
+    )
+    await _setup(hass, entry, listing=[], details=details)
+    parcel = entry.runtime_data.coordinator.data[0]
+    assert parcel["barcode"] == ACTIVE_CODE
+    assert parcel["sender"] == "Shop GmbH"
+    assert parcel["contents"] == "Sneakers"
+    assert parcel["receiver"] is None
+    assert parcel["raw"]["account"] == {
+        "alias": "Sneakers",
+        "sender": "Shop GmbH",
+        "image_url": None,
+    }
+
+    # Cached: a further poll does not ask again.
+    coordinator = entry.runtime_data.coordinator
+    with (
+        patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=[])),
+        patch(f"{ACCOUNT}.async_get_details", new=details),
+        patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+    ):
+        await coordinator.async_refresh()
+    assert details.await_count == 1
+
+
+async def test_the_detail_sender_does_not_wipe_the_listing_sender(hass):
+    entry = _entry()
+    await _setup(
+        hass,
+        entry,
+        details=_details(
+            {
+                ACTIVE_CODE: {"alias": None, "sender": None, "image_url": None},
+                DELIVERED_CODE: {"alias": None, "sender": None, "image_url": None},
+            }
+        ),
+    )
+    assert entry.runtime_data.coordinator.data[0]["sender"] == "Shop GmbH"
+
+
+async def test_a_number_post_knows_nothing_about_is_retried_not_cached(hass, freezer):
+    freezer.move_to("2026-04-29T15:00:00+00:00")
+    entry = _entry([{CONF_TRACKING_CODE: ACTIVE_CODE}])
+    empty = {ACTIVE_CODE: {"alias": None, "sender": None, "image_url": None}}
+    details = _details(empty)
+    await _setup(hass, entry, listing=[], details=details)
+    coordinator = entry.runtime_data.coordinator
+    assert "account" not in coordinator.data[0]["raw"]
+
+    async def poll():
+        with (
+            patch(f"{ACCOUNT}.async_list_parcels", new=AsyncMock(return_value=[])),
+            patch(f"{ACCOUNT}.async_get_details", new=details),
+            patch(GET_PARCEL, new=AsyncMock(side_effect=_public)),
+        ):
+            await coordinator.async_refresh()
+
+    freezer.tick(timedelta(minutes=45))
+    await poll()
+    assert details.await_count == 1  # too soon to ask again
+
+    # The parcel gets scanned and Post now knows its sender.
+    details.side_effect = lambda code: {
+        "alias": None,
+        "sender": "Shop GmbH",
+        "image_url": None,
+    }
+    freezer.tick(timedelta(hours=4))
+    await poll()
+    assert details.await_count == 2
+    assert coordinator.data[0]["sender"] == "Shop GmbH"

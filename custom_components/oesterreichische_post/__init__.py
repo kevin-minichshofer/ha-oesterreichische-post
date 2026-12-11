@@ -7,10 +7,14 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import (
+    async_create_clientsession,
+    async_get_clientsession,
+)
 
+from .account import OesterreichischePostAccountClient
 from .api import OesterreichischePostApiClient
-from .const import PLATFORMS
+from .const import CONF_EMAIL, CONF_PASSWORD, PLATFORMS
 from .contents import ContentsStore
 from .coordinator import OesterreichischePostCoordinator
 from .services import async_setup_services, async_unload_services
@@ -24,6 +28,7 @@ class OesterreichischePostData:
 
     client: OesterreichischePostApiClient
     coordinator: OesterreichischePostCoordinator
+    account: OesterreichischePostAccountClient | None = None
 
 
 type OesterreichischePostConfigEntry = ConfigEntry[OesterreichischePostData]
@@ -33,11 +38,23 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: OesterreichischePostConfigEntry
 ) -> bool:
     """Set up Österreichische Post from a config entry."""
-    # No auth: Österreichische Post tracking is public, so the HA-managed session is fine.
+    # Tracking itself needs no auth, so the HA-managed session is fine.
     client = OesterreichischePostApiClient(
         async_get_clientsession(hass), hass.config.language
     )
-    coordinator = OesterreichischePostCoordinator(hass, client, entry)
+    # The optional post.at account does need its own cookie jar (B2C ties its
+    # CSRF token to a cookie), hence a private session.
+    account: OesterreichischePostAccountClient | None = None
+    if entry.data.get(CONF_EMAIL) and entry.data.get(CONF_PASSWORD):
+        account_session = async_create_clientsession(hass)
+        entry.async_on_unload(account_session.detach)
+        account = OesterreichischePostAccountClient(
+            account_session,
+            entry.data[CONF_EMAIL],
+            entry.data[CONF_PASSWORD],
+            hass.config.language,
+        )
+    coordinator = OesterreichischePostCoordinator(hass, client, entry, account)
 
     await coordinator.contents_store.async_load()
 
@@ -49,7 +66,7 @@ async def async_setup_entry(
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = OesterreichischePostData(
-        client=client, coordinator=coordinator
+        client=client, coordinator=coordinator, account=account
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

@@ -11,7 +11,7 @@
 >
 > 💬 Questions or feedback? Join the discussion on the [Home Assistant community](https://community.home-assistant.io/t/packages-postnl-dhl-nl-dpd-and-gls-parcel-integration/112433/).
 
-A custom Home Assistant integration that tracks your [Österreichische Post](https://www.post.at) (Austrian Post) parcels. No account and no API key are needed — you enter the tracking number yourself, just like on the Post website.
+A custom Home Assistant integration that tracks your [Österreichische Post](https://www.post.at) (Austrian Post) parcels. No account and no API key are needed — you enter the tracking number yourself, just like on the Post website. Optionally, sign in with your post.at account to have your own parcels imported automatically.
 
 ## Contents
 
@@ -37,6 +37,7 @@ A custom Home Assistant integration that tracks your [Österreichische Post](htt
 ## Features
 
 - Track any number of Österreichische Post parcels by tracking number — no account needed
+- Optional post.at login: your received parcels are imported automatically, and each gets the recipient name, the item description and, once delivered, the delivery photo
 - Per-parcel sensor with the canonical status (`registered` / `in_transit` / `out_for_delivery` / `delivered` / …), the carrier's own status text, the expected delivery window and a tracking deep-link
 - Summary sensors: incoming parcels, next delivery, recently delivered parcels
 - Read-only **Deliveries** calendar with the expected delivery windows
@@ -73,7 +74,15 @@ Copy `custom_components/oesterreichische_post` into your `config/custom_componen
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=oesterreichische_post)
 
-Or set it up by hand: add the integration via **Settings → Devices & Services → Add Integration → Österreichische Post**. There is nothing to fill in: the hub is created immediately (Österreichische Post tracking needs no account).
+Or set it up by hand: add the integration via **Settings → Devices & Services → Add Integration → Österreichische Post**. Tracking by number needs no account, so you can leave both fields empty and the hub is created immediately.
+
+### Optional: sign in with your post.at account
+
+Enter the e-mail and password you use on post.at to import the parcels of your account instead of typing the numbers in. Received parcels are added automatically (and keep updating as new ones arrive), and every parcel gains the **recipient name** (`receiver`), the **item description** the sender gave (`contents`, unless you set your own) and, once delivered, the **delivery photo** (the *Delivery photo* image entity shows the newest one). Parcels you track by number keep working next to them, and when you are signed in they also get the sender and item description (Post's public tracking does not provide a sender); the recipient name and delivery photo are only available for parcels that belong to your account.
+
+The password is stored in Home Assistant so it can sign in again when needed. If post.at stops accepting it, Home Assistant asks you to sign in again (**reauthentication**). To add, change or remove the login later, use **Reconfigure** on the integration entry. Only *received* parcels are imported; sent parcels are not.
+
+Logging in with ID Austria, Apple or Google is not supported — the account needs a post.at e-mail and password.
 
 Then add parcels via the integration's **Configure** dialog, the [`oesterreichische_post.track_parcel`](#services) service, or a [dashboard button](examples/dashboards/add_parcel_card.yaml). The tracking number is on your shipping confirmation email, the parcel label or the missed-delivery card. It is checked with Post as you add it, so a typo is caught right away — but a number Post does not know *yet* is accepted, because that is simply a parcel nobody has scanned so far.
 
@@ -125,6 +134,7 @@ Standard HA removal applies: **Settings → Devices & Services → Österreichis
 | `sensor.osterreichische_post_awaiting_pickup` | Incoming parcels that are ready to collect at a pickup point |
 | `sensor.osterreichische_post_delivered_parcels` | Recently delivered parcels (see the retention option) |
 | `calendar.osterreichische_post_deliveries` | Read-only calendar of expected deliveries, no extra API calls |
+| `image.osterreichische_post_delivery_photo` | With a post.at account: the delivery photo of the newest delivered parcel that has one |
 | `sensor.osterreichische_post_last_successful_update` | Diagnostic: when Österreichische Post was last polled successfully |
 
 A delivered parcel moves from its per-parcel sensor to the delivered sensor automatically.

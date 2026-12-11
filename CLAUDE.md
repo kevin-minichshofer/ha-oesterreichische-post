@@ -44,9 +44,11 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
 
 ## Carrier-specific decisions (integration only)
 
-- **Keyless GraphQL, one POST per tracked number.** Nothing is user-supplied
-  except the number itself, so there is **no reauth path**: an endpoint that
-  stops answering surfaces as an API error, not a credential prompt.
+- **Keyless GraphQL, one POST per tracked number.** Without the optional post.at
+  account nothing is user-supplied except the number itself, so there is **no
+  reauth path** for the keyless calls: an endpoint that stops answering surfaces
+  as an API error, not a credential prompt. Only the account calls can raise
+  `ConfigEntryAuthFailed` (see the account bullets below).
 - **The status comes from the newest event, not from the shipment.** Post's
   shipment-level `status` is display text, so it becomes `raw_status` while the
   canonical status is mapped from the newest `trackingStateKey`.
@@ -109,11 +111,45 @@ the account-based surface behind Azure AD B2C. Do not duplicate them here.
   Presence is by key, so a present-but-null field stays silent. The pending
   placeholder never warns. Remove all of it once a live parcel settles the
   questions.
-- **Account-based auto-import exists but is parked.** Post has a Bearer-token
-  surface that returns received *and* sent parcels in one call — the
-  DPD/PostNL shape — behind Azure AD B2C. It is not built because a B2C login flow
-  cannot be written blind, and users on ID Austria / Apple / Google / MFA could
-  not be supported anyway. Nothing in the code path above blocks adding it.
+- **The post.at account is an optional add-on, not a replacement.** The entry
+  stays the keyless hub; `entry.data` holds `email`/`password` only when the user
+  signed in (`CONF_EMAIL`/`CONF_PASSWORD`, set in the first config-flow step,
+  both fields optional, changeable via reconfigure, reauth asks for the password).
+  Mechanics (private research repo has the capture): `account.py` drives the
+  website's own B2C **auth-code + PKCE** flow without a browser — authorize page
+  → `SelfAsserted` → `confirmed` 302 → `code` → token endpoint with
+  `Origin: https://www.post.at` (the SPA client only redeems from there). Tokens
+  are **never persisted**: the access token lives an hour, a refresh-token
+  grant renews it, and a refused refresh falls back to a full login with the
+  stored credentials. **Untested against real credentials by the author** — the
+  first live login is the open verification.
+- **Account parcels feed the existing keyless pipeline.** The account only
+  supplies the *list of codes* (received parcels; sent ones are skipped — there
+  are no outgoing sensors) and extras. Status, history, ETA still come from the
+  public query per code, so the parcel contract and `normalize_parcel` are
+  unchanged except for `receiver`/`sender`/`contents`, read from
+  `raw["account"]` (`{sender, receiver, alias, image_url}`). `contents` precedence
+  is the user's text, then Post's `shipmentAlias`. The public query's `shipper` is
+  `null` on live parcels, so `sender` only exists via the account. The detail call
+  also answers for a **hand-tracked number outside the account** (verified
+  2026-12-11): it gives `sender` + `shipmentAlias` but `isMatched: false`, no
+  recipient and no photo — so those get `raw["account"]` with just those two (cached
+  once; an answer with neither is not cached and re-asked at most every 3 h, since
+  the parcel may simply not be scanned yet). The authenticated detail call
+  (`getShipment`: alias + `shipmentImgUrl`) is made once per parcel and, for a
+  delivered parcel still without a photo, again at most every 3 hours for 7 days
+  after delivery (`_PHOTO_RETRY_INTERVAL`, `_PHOTO_WATCH_PERIOD`) — the photo can be
+  added long after the delivered scan. An account **never suspends polling**
+  (a new parcel can arrive any time), unlike a hand-entered list.
+- **Delivery photo = one image entity**, `<entry>_delivery_photo`, only created
+  with an account: the newest delivered parcel's `shipmentImgUrl`
+  (`secure.post.at/storage/FMS|…|PLC`, a public unguessable JPEG; Home Assistant
+  fetches it itself). The parcel contract has no image key, so the URL lives in
+  `raw["account"]["image_url"]`. Diagnostics redact `image_url`, `alias`,
+  `password`, `email`.
+- **Session hygiene:** the account client needs a private cookie jar (B2C ties
+  its CSRF token to a cookie), so `async_create_clientsession` is used and
+  released with `session.detach()` — never `close()`, which HA flags.
 
 ## Running tests
 
