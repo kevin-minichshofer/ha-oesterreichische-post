@@ -145,7 +145,7 @@ def test_notified_is_the_collection_notice_and_no_longer_self_reports(caplog):
 
 @pytest.mark.parametrize("code", ["allesPost"])
 def test_uncertain_status_is_mapped_but_self_reports(caplog, code):
-    """Pre-1.0: mapped from the vocabulary, never seen on a real parcel."""
+    """Mapped from the vocabulary, never seen on a real parcel."""
     assert map_parcel_status(code) != ParcelStatus.UNKNOWN
     assert map_parcel_status(code) != ParcelStatus.UNKNOWN
     assert caplog.text.count(normalize_state_key(code)) == 1
@@ -532,7 +532,7 @@ def test_delivered_at_is_none_when_no_event_says_so():
 
 
 # ---------------------------------------------------------------------------
-# pre-1.0 self-reporting
+# self-reporting
 # ---------------------------------------------------------------------------
 
 
